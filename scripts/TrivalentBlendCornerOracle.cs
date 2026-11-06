@@ -19,16 +19,17 @@ unsafe
   try
   {
    var directory=Path.Combine(Path.GetDirectoryName(ScriptPath())!,"..","temp_docs","trivalent-corner-oracle");Directory.CreateDirectory(directory);
-   var cases=args.Length==0?new[]{"base","rigid","mirror-scale","extended-base","extended-rigid","extended-mirror-scale","uv-reversed","tilted","extended-tilted"}:args;
+   var consumer=args.Contains("--consumer");var orderText=args.FirstOrDefault(a=>a.StartsWith("--order=",StringComparison.Ordinal));var permutation=orderText==null?0:int.Parse(orderText.AsSpan(8));Require(permutation>=0&&permutation<3,"cyclic three-edge order");var filtered=args.Where(a=>!a.StartsWith("--",StringComparison.Ordinal)).ToArray();var cases=filtered.Length==0?new[]{"base","rigid","mirror-scale","extended-base","extended-rigid","extended-mirror-scale","uv-reversed","tilted","extended-tilted"}:filtered;
    foreach(var name in cases)
    {
-    foreach(var authorOwn in new[]{false,true})
+    foreach(var authorOwn in args.Contains("--native-author")?new[]{false}:args.Contains("--self-author")?new[]{true}:new[]{false,true})
     {
-    var label=name+(authorOwn?"-self-author":"-native-author");var author=name.StartsWith("skew-",StringComparison.Ordinal)?SkewPrism(authorOwn):Roof(authorOwn,name.StartsWith("extended-",StringComparison.Ordinal),name=="uv-reversed");var source=authorOwn?Transmit(author):TransmitNative(author);Check(authorOwn?KernelRuntime.EntityDelete(1,&author):PK_ENTITY_delete(1,&author),"delete unmodified author");
+    var label=name+(authorOwn?"-self-author":"-native-author");var author=name.StartsWith("zero-",StringComparison.Ordinal)?Block(authorOwn,.5,name.StartsWith("zero-single",StringComparison.Ordinal)?1:.5,0,1,name.StartsWith("zero-single",StringComparison.Ordinal)?2:1,name.StartsWith("zero-all",StringComparison.Ordinal)?1:2):name.StartsWith("skew-",StringComparison.Ordinal)?SkewPrism(authorOwn):Roof(authorOwn,name.StartsWith("extended-",StringComparison.Ordinal),name=="uv-reversed");var source=authorOwn?Transmit(author):TransmitNative(author);Check(authorOwn?KernelRuntime.EntityDelete(1,&author):PK_ENTITY_delete(1,&author),"delete unmodified author");
     File.WriteAllBytes(Path.Combine(directory,label+"-source.x_t"),source);
-    var native=Corner(false,name,source);CheckBody(native,label+" native");File.WriteAllBytes(Path.Combine(directory,label+"-reference.x_t"),TransmitNative(native));
-    var own=Corner(true,name,source);var bytes=Transmit(own);File.WriteAllBytes(Path.Combine(directory,label+"-self.x_t"),bytes);var received=Receive(bytes);CheckBody(received,label+" received");Compare(native,received,label);
-    ValidateCorner(own,native,name.EndsWith("mirror-scale",StringComparison.Ordinal)?.17:.1);
+    var native=Corner(false,name,source,permutation);CheckBody(native,label+" native");File.WriteAllBytes(Path.Combine(directory,label+"-reference.x_t"),TransmitNative(native));
+    var own=Corner(true,name,source,permutation);var bytes=Transmit(own);File.WriteAllBytes(Path.Combine(directory,label+"-self.x_t"),bytes);var received=Receive(bytes);CheckBody(received,label+" received");Compare(native,received,label);
+    ValidateCorner(own,native,(name.StartsWith("zero-",StringComparison.Ordinal)?1:.1)*(name.EndsWith("mirror-scale",StringComparison.Ordinal)?1.7:1));
+    if(consumer){Require(name=="base"||name=="extended-base","consumer probe uses untransformed source");ConsumeCorner(ref own,ref native,label,directory);}
     Check(PK_ENTITY_delete(1,&received),"delete received");Check(PK_ENTITY_delete(1,&native),"delete reference");Check(KernelRuntime.EntityDelete(1,&own),"delete self corner");
     Require(KernelRuntime.Bodies.AliveCount==0&&KernelRuntime.Curves.AliveCount==0&&KernelRuntime.Surfaces.AliveCount==0,"corner construction geometry lifecycle");
     Console.WriteLine("PASS "+label);
@@ -38,13 +39,26 @@ unsafe
   finally{Check(KernelRuntime.SessionStop(),"stop self session");}
  }
 }
-static unsafe int Corner(bool own,string name,byte[] source)
+static unsafe int Corner(bool own,string name,byte[] source,int permutation)
 {
+ var height=name.StartsWith("zero-",StringComparison.Ordinal)&&!name.StartsWith("zero-all",StringComparison.Ordinal)?2:1;var radius=name.StartsWith("zero-",StringComparison.Ordinal)?1:.1;var expectedProducts=name.StartsWith("zero-single",StringComparison.Ordinal)?3:name.StartsWith("zero-double",StringComparison.Ordinal)?2:name.StartsWith("zero-all",StringComparison.Ordinal)?1:4;
  var body=own?ReceiveManaged(source):Receive(source);int n;int* vertices;Check(own?KernelRuntime.BodyAskVertices(body,&n,&vertices):PK_BODY_ask_vertices(body,&n,&vertices),"source vertices");var corner=0;
  var best=double.NegativeInfinity;
- try{for(var i=0;i<n;i++){int tag;PK_POINT_sf_t p;Check(own?KernelRuntime.VertexAskPoint(vertices[i],&tag):PK_VERTEX_ask_point(vertices[i],&tag),"vertex geometry");Check(own?KernelRuntime.PointAsk(tag,(M.PK_POINT_sf_s*)&p):PK_POINT_ask(tag,&p),"vertex position");if(name.StartsWith("skew-",StringComparison.Ordinal)){var score=p.position.coord[0]-.01*p.position.coord[1];if(Math.Abs(p.position.coord[2]-1)<1e-10&&score>best){best=score;corner=vertices[i];}}else if(Math.Abs(p.position.coord[0])+Math.Abs(p.position.coord[1])+Math.Abs(p.position.coord[2]-1)<1e-10)corner=vertices[i];}}finally{Free(own,vertices);}
+ try{for(var i=0;i<n;i++){int tag;PK_POINT_sf_t p;Check(own?KernelRuntime.VertexAskPoint(vertices[i],&tag):PK_VERTEX_ask_point(vertices[i],&tag),"vertex geometry");Check(own?KernelRuntime.PointAsk(tag,(M.PK_POINT_sf_s*)&p):PK_POINT_ask(tag,&p),"vertex position");if(name.StartsWith("skew-",StringComparison.Ordinal)){var score=p.position.coord[0]-.01*p.position.coord[1];if(Math.Abs(p.position.coord[2]-1)<1e-10&&score>best){best=score;corner=vertices[i];}}else if(Math.Abs(p.position.coord[0])+Math.Abs(p.position.coord[1])+Math.Abs(p.position.coord[2]-height)<1e-10)corner=vertices[i];}}finally{Free(own,vertices);}
  Require(corner!=0,"manufactured selected vertex");int* edges;Check(own?KernelRuntime.BodyAskEdges(body,&n,&edges):PK_BODY_ask_edges(body,&n,&edges),"source edges");int* ends=stackalloc int[2];int* selected=stackalloc int[3];var count=0;
  try{for(var i=0;i<n;i++){Check(own?KernelRuntime.EdgeAskVertices(edges[i],ends):PK_EDGE_ask_vertices(edges[i],ends),"incident graph");if(ends[0]==corner||ends[1]==corner){Require(count<3,"trivalent fixture");selected[count++]=edges[i];}}}finally{Free(own,edges);}Require(count==3,"three selected incident edges");
+ // Explicit geometric source order shared by both kernels before pose.
+ PK_VECTOR_t* remote=stackalloc PK_VECTOR_t[3];for(var i=0;i<3;i++)
+ {
+  Check(own?KernelRuntime.EdgeAskVertices(selected[i],ends):PK_EDGE_ask_vertices(selected[i],ends),"ordered source endpoints");var vertex=ends[0]==corner?ends[1]:ends[0];int point;PK_POINT_sf_t geometry;Check(own?KernelRuntime.VertexAskPoint(vertex,&point):PK_VERTEX_ask_point(vertex,&point),"ordered source vertex");Check(own?KernelRuntime.PointAsk(point,(M.PK_POINT_sf_s*)&geometry):PK_POINT_ask(point,&geometry),"ordered source position");remote[i]=geometry.position;
+ }
+ for(var i=0;i<2;i++)for(var j=i+1;j<3;j++)
+ {
+  var compare=remote[j].coord[2].CompareTo(remote[i].coord[2]);if(compare==0)compare=remote[j].coord[0].CompareTo(remote[i].coord[0]);if(compare==0)compare=remote[j].coord[1].CompareTo(remote[i].coord[1]);if(compare>0){(selected[i],selected[j])=(selected[j],selected[i]);(remote[i],remote[j])=(remote[j],remote[i]);}
+ }
+ for(var i=0;i<permutation;i++){var first=selected[0];selected[0]=selected[1];selected[1]=selected[2];selected[2]=first;}
+ Console.WriteLine($"SELECTED {(own?"self":"native")} order={permutation}: {selected[0]},{selected[1]},{selected[2]}");
+
  var scale=name.EndsWith("mirror-scale",StringComparison.Ordinal)?1.7:1.0;
  if(name.EndsWith("rigid",StringComparison.Ordinal)||name.EndsWith("mirror-scale",StringComparison.Ordinal)||name.EndsWith("tilted",StringComparison.Ordinal))
  {
@@ -53,17 +67,42 @@ static unsafe int Corner(bool own,string name,byte[] source)
   if(own){byte* exact;Check(KernelRuntime.BodyTransform(body,transform,0,&n,&replaced,&exact),"self similarity");Free(true,replaced);Free(true,exact);}else{PK_LOGICAL_t* exact;Check(PK_BODY_transform(body,transform,0,&n,&replaced,&exact),"native similarity");Free(false,replaced);Free(false,exact);}
   Check(own?KernelRuntime.EntityDelete(1,&transform):PK_ENTITY_delete(1,&transform),"delete transform");
  }
- var set=new PK_EDGE_set_blend_constant_o_t();set.properties.tolerance=1e-7;int* marked;Check(own?KernelRuntime.EdgeSetBlendConstant(3,selected,.1*scale,(M.PK_EDGE_set_blend_constant_o_s*)&set,&n,&marked):PK_EDGE_set_blend_constant(3,selected,.1*scale,&set,&n,&marked),"set three equal radii");Free(own,marked);
+ var set=new PK_EDGE_set_blend_constant_o_t();set.properties.tolerance=1e-7;int* marked;Check(own?KernelRuntime.EdgeSetBlendConstant(3,selected,radius*scale,(M.PK_EDGE_set_blend_constant_o_s*)&set,&n,&marked):PK_EDGE_set_blend_constant(3,selected,radius*scale,&set,&n,&marked),"set three equal radii");Free(own,marked);
  var began=Stopwatch.GetTimestamp();
  if(own)
  {
   var fix=new M.PK_BODY_fix_blends_o_s{o_t_version=31,update=PK_blend_edge_update_v261_c,tolerance=1e-7};int* blends;M.PK_FACE_array_s* under;int* replaced;int fault,edge,topol;
   var error=KernelRuntime.BodyFixBlends(body,&fix,&n,&blends,&under,&replaced,&fault,&edge,&topol);
-  Console.WriteLine($"SELF corner error={error}, stage={KernelRuntime.LastBlendCornerStage}, event={KernelRuntime.LastBlendCornerEvent}, pair={KernelRuntime.LastBlendCornerPair}, certificate={KernelRuntime.LastCornerCertificate}/{KernelRuntime.LastCornerCertificateBand}/{KernelRuntime.LastCornerCertificateFace}, roots={KernelRuntime.LastBlendCornerRoots}, status={KernelRuntime.LastBlendCornerRootStatus}");Check(error,"corner fix_blends");Require(n==4,"three bands and spherical corner products");
+  Console.WriteLine($"SELF corner error={error}, stage={KernelRuntime.LastBlendCornerStage}, event={KernelRuntime.LastBlendCornerEvent}, pair={KernelRuntime.LastBlendCornerPair}, certificate={KernelRuntime.LastCornerCertificate}/{KernelRuntime.LastCornerCertificateBand}/{KernelRuntime.LastCornerCertificateFace}, roots={KernelRuntime.LastBlendCornerRoots}, status={KernelRuntime.LastBlendCornerRootStatus}");Check(error,"corner fix_blends");Require(n==expectedProducts,"surviving bands and spherical corner products");
   Free(true,blends);Free(true,replaced);for(var i=0;i<n;i++)Free(true,under[i].array);Free(true,under);
  }
- else{var fix=new PK_BODY_fix_blends_o_t{update=PK_blend_edge_update_v261_c,tolerance=1e-7};int fault,edge,topol;int* blends;PK_FACE_array_t* unders;int* replaced;Check(PK_BODY_fix_blends(body,&fix,&n,&blends,&unders,&replaced,&fault,&edge,&topol),"native corner fix");Require(n==4,"three edge blends plus a vertex blend");PK_MEMORY_free(blends);PK_MEMORY_free(replaced);for(var i=0;i<n;i++)PK_MEMORY_free(unders[i].array);PK_MEMORY_free(unders);}
+ else{var fix=new PK_BODY_fix_blends_o_t{update=PK_blend_edge_update_v261_c,tolerance=1e-7};int fault,edge,topol;int* blends;PK_FACE_array_t* unders;int* replaced;Check(PK_BODY_fix_blends(body,&fix,&n,&blends,&unders,&replaced,&fault,&edge,&topol),"native corner fix");Require(n==expectedProducts,"surviving edge blends plus a vertex blend");PK_MEMORY_free(blends);PK_MEMORY_free(replaced);for(var i=0;i<n;i++)PK_MEMORY_free(unders[i].array);PK_MEMORY_free(unders);}
  Console.WriteLine($"TIME {(own?"self":"native")} {name} ms={Stopwatch.GetElapsedTime(began).TotalMilliseconds:F3}");return body;
+}
+static unsafe void ConsumeCorner(ref int own,ref int reference,string label,string directory)
+{
+ var bytes=Transmit(own);var reloaded=ReceiveManaged(bytes);var old=own;Check(KernelRuntime.EntityDelete(1,&old),"delete pre-reload corner");own=reloaded;
+ var ownTool=Block(true,-.475,.5,-.1,1.05,2,2);var referenceTool=Block(false,-.475,.5,-.1,1.05,2,2);
+ own=CutCorner(true,own,ownTool);reference=CutCorner(false,reference,referenceTool);
+ File.WriteAllBytes(Path.Combine(directory,label+"-cut-self.x_t"),Transmit(own));File.WriteAllBytes(Path.Combine(directory,label+"-cut-reference.x_t"),TransmitNative(reference));
+ var received=Receive(Transmit(own));try{CheckBody(received,label+" cut received");CheckBody(reference,label+" cut reference");Compare(reference,received,label+" sphere-band-cut");}finally{Check(PK_ENTITY_delete(1,&received),"delete cut received");}
+ var points=new[]{new PK_VECTOR_t(.5,.5,.5),new PK_VECTOR_t(.02,.5,.5),new PK_VECTOR_t(.07,.1,.95),new PK_VECTOR_t(.07,.02,.99),new PK_VECTOR_t(2,2,2)};
+ foreach(var point in points){int a,b,t;Check(KernelRuntime.BodyContainsVector(own,*(M.PK_VECTOR_s*)&point,&a,&t),"self corner cut point classification");Check(PK_BODY_contains_vector(reference,point,&b,&t),"native corner cut point classification");Require(a==b,$"cut region point ({point.coord[0]},{point.coord[1]},{point.coord[2]}) self={a} PK={b}");}
+ Console.WriteLine("PASS reloaded Sphere/Blend crossing consumer and 5 material classifications "+label);
+}
+static unsafe int CutCorner(bool own,int target,int tool)
+{
+ var options=new PK_BODY_boolean_o_t{function=PK_boolean_subtract_c,default_tol=1e-7,tracking=PK_LOGICAL_false};int n;int* results;var started=Stopwatch.GetTimestamp();int error;
+ fixed(KernelRuntime.RegularBooleanStage* stage=&KernelRuntime.LastRegularBooleanStage)
+ fixed(int* face=&KernelRuntime.LastRegularBooleanFace)
+ {
+  var stageAddress=(nint)stage;var faceAddress=(nint)face;
+  var progress=new Timer(_=>Console.WriteLine($"PROGRESS {(own?"self":"PK")} Sphere/Blend cut {Stopwatch.GetElapsedTime(started).TotalSeconds:F1}s stage={*(KernelRuntime.RegularBooleanStage*)stageAddress},face={*(int*)faceAddress}"),null,TimeSpan.FromSeconds(10),TimeSpan.FromSeconds(10));
+  try{error=own?KernelRuntime.BodyBoolean(target,1,&tool,(M.PK_BODY_boolean_o_s*)&options,&n,&results):PK_BODY_boolean(target,1,&tool,&options,&n,&results);}
+  finally{progress.DisposeAsync().AsTask().GetAwaiter().GetResult();}
+ }
+ Console.WriteLine($"TIME {(own?"self":"PK")} Sphere/Blend cut {Stopwatch.GetElapsedTime(started).TotalMilliseconds:F1}ms,error={error},stage={KernelRuntime.LastRegularBooleanStage},face={KernelRuntime.LastRegularBooleanFace},sheet={KernelRuntime.LastSheetPartitionStage}");Check(error,"Sphere/Blend crossing subtract");
+ try{Require(n==1,"one connected corner cut result");return results[0];}finally{Free(own,results);}
 }
 static unsafe int ReceiveManaged(byte[] source)
 {
@@ -92,6 +131,7 @@ static unsafe void ValidateCorner(int own,int reference,double radius)
    var t=edge.ParameterStart+(edge.ParameterEnd-edge.ParameterStart)*k/10;var point=new M.PK_VECTOR_s();Check(KernelRuntime.CurveEval(edge.CurveTag,t,0,&point),"sphere boundary evaluation");
    var p=*(PK_VECTOR_t*)&point;Require(Math.Abs(Distance(p,center)-radius)<1e-8,"whole-circle radius sample");var uv=new M.PK_UV_s();Check(KernelRuntime.SurfParameteriseVector(support,point,&uv),"adjacent band boundary inverse");Check(KernelRuntime.SurfEval(support,uv,1,1,0,jet),"adjacent band G1 jet");Require(Distance(p,*(PK_VECTOR_t*)jet)<1e-8,"shared arc position");
    var a=*(PK_VECTOR_t*)(jet+2);var b=*(PK_VECTOR_t*)(jet+1);var normal=new PK_VECTOR_t(a.coord[1]*b.coord[2]-a.coord[2]*b.coord[1],a.coord[2]*b.coord[0]-a.coord[0]*b.coord[2],a.coord[0]*b.coord[1]-a.coord[1]*b.coord[0]);
+   if(KernelRuntime.Surfaces[KernelRuntime.GetSurfaceSlotByTag(support)].Class==SurfaceClass.Plane)continue;
    var cosine=0.0;var length=0.0;for(var d=0;d<3;d++){cosine+=(p.coord[d]-center.coord[d])*normal.coord[d];length+=normal.coord[d]*normal.coord[d];}Require(Math.Abs(cosine)/(radius*Math.Sqrt(length))>1-1e-7,"spherical corner to band G1");
   }
  }
@@ -112,6 +152,12 @@ static unsafe void ValidateBandBoundaries(int own,int reference)
   {
    var edge=KernelRuntime.Edges[KernelRuntime.Fins[fin].Edge];var curve=KernelRuntime.Curves[KernelRuntime.GetCurveSlotByTag(edge.CurveTag)];var isContact=curve.Class==CurveClass.Line||curve.Class==CurveClass.ICurve&&KernelRuntime.ICurveDataPool[curve.DataIndex].IsBlendContact!=0;
    var other=KernelRuntime.Fins[fin].Other;Require(other>=0,"band boundary shared edge");var otherSurface=KernelRuntime.Faces[KernelRuntime.Loops[KernelRuntime.Fins[other].Loop].Face].SurfTag;
+   if(isContact&&kind==SurfaceClass.Cylinder&&KernelRuntime.Surfaces[KernelRuntime.GetSurfaceSlotByTag(otherSurface)].Class==SurfaceClass.Plane)
+   {
+    var cylinder=new M.PK_CYL_sf_s();var plane=new M.PK_PLANE_sf_s();Check(KernelRuntime.CylAsk(surface,&cylinder),"band cylinder tangent certificate");Check(KernelRuntime.PlaneAsk(otherSurface,&plane),"adjacent plane tangent certificate");
+    var distance=0.0;for(var d=0;d<3;d++)distance+=(cylinder.basis_set.location.coord[d]-plane.basis_set.location.coord[d])*plane.basis_set.axis.coord[d];
+    if(Math.Abs(Math.Abs(distance)-cylinder.radius)>1e-8){Require(Math.Abs(distance)<1e-8,"collapsed support leaves a center-plane sharp cap");isContact=false;}
+   }
    for(var k=1;k<=9;k++)
    {
     var t=edge.ParameterStart+(edge.ParameterEnd-edge.ParameterStart)*k/10;var point=new M.PK_VECTOR_s();Check(KernelRuntime.CurveEval(edge.CurveTag,t,0,&point),"active boundary point");var p=*(PK_VECTOR_t*)&point;var best=double.PositiveInfinity;
