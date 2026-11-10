@@ -88,14 +88,48 @@ All gates were executed from the repository root using `.NET 10` in `Release` co
   - Command: `MSBUILDDISABLENODEREUSE=1 dotnet run scripts/GenerateFunctionCatalog.cs -c Release -- --check`
   - Result: `175 implemented dispatch descriptors verified` (Exit code: 0)
 
-## 4. Classification and Regression Status (Separation of Concerns)
+## 4. RollingNetwork Regression Analysis and Baseline Comparison
 
-Per coordinator directive, primary geometric validity is separated from point classification regression:
+### 4.1 Test Command and Baseline Status
+- **Test Command**:
+  ```bash
+  MSBUILDDISABLENODEREUSE=1 dotnet test tests/KernelTests -c Release --no-build \
+    --filter 'FullyQualifiedName~RollingNetworkTests'
+  ```
+- **Baseline at `90f4d7840b4d3d8219ba29d1845ccbaff3386f5a` (Pre-R3)**:
+  - Exit Code: `0`
+  - Result: `Total: 19, Passed: 19, Failed: 0, Skipped: 0` (Confirmed in `temp_docs/opus-fix/unit-rolling.log` and `unit-rolling2.log`).
+- **Candidate at `9b2f4c6530a66d03f0d4ca067c293774618e4fe6` (R3 spine-frame candidate)**:
+  - Exit Code: `1`
+  - Result: `Total: 19, Passed: 16, Failed: 3, Skipped: 0` (Duration: 5m 36s).
 
-- **Primary Geometry Gates**: PASS (Both standard and transverse cut lifecycles exit 0, full check 0 faults, strict 1e-7 mass passed, PK_DEBUG_BODY_compare clean).
-- **Point Classification / Downstream Rolling Regressions**: OPEN
-  - In `RollingNetworkTests` (3 failed, 16 passed):
-    - `HeterogeneousBandsPublishThroughArrangementAndRetainPositiveShortIntervals(reverse: true)`: Row 289 probe reports `5703` (PK_enclosure_on_c) instead of `5702` (PK_enclosure_outside_c). This probe is situated at distance $\approx 10^{-8}$ from the vertex, and lies within PK's 4-ulp unstable probe set.
-    - `HeterogeneousBandsPublishThroughArrangementAndRetainPositiveShortIntervals(reverse: false)`: `VerifyStationaryShortEnd` line 439 failed due to exact double vertex comparison.
-    - `ProjectedRollingCellFailureRestoresTargetAndBothToolsAfterUnion`: Expected 901, Actual 157.
-  - These tests are **not** silenced, waived, or deleted. They remain accurately reported as open classification / boundary compatibility issues for follow-on investigation.
+### 4.2 Discrepancy with Opus's Earlier "1 Failure" Report
+In `docs/reviews/advanced-modeling/topology-event-framework-opus-r1-r2.md`, Opus stated only row 289 failed (`HeterogeneousBands(reverse: true)`).
+Log audit of `temp_docs/opus-fix/r3b-unit-rolling.log` reveals:
+```
+[xUnit.net 00:04:12.85]     KernelTests.RollingNetworkTests.HeterogeneousBandsPublishThroughArrangementAndRetainPositiveShortIntervals(reverse: True) [FAIL]
+The active test run was aborted. Reason: Test host process crashed
+Failed!  - Failed: 1, Passed: 13, Skipped: 0, Total: 14, Duration: 4 m 12 s
+Test Run Aborted.
+```
+Opus's test runner was prematurely terminated after test 14, so test 15 (`HeterogeneousBands(reverse: false)`) and test 16 (`ProjectedRollingCellFailure...`) were never executed in that run. When the full test suite runs to completion, all 19 tests execute, revealing 3 failures.
+
+### 4.3 Detailed Audit of the 3 Regressions
+1. **`HeterogeneousBandsPublishThroughArrangementAndRetainPositiveShortIntervals(reverse: True)`**
+   - **Error**: `Assert.Equal() Failure: Expected: 5702, Actual: 5703`
+   - **Location**: `RollingNetworkTests.cs:line 463` in `AssertSavedProbeOutside`
+   - **Details**: Fixed probe row 289 at `(-1.499999667811987, -2.500000004201637, 4.50007614662344)`. Expected `PK_enclosure_outside_c` (5702), actual `PK_enclosure_on_c` (5703). The probe is $\approx 10^{-8}$ from the vertex, and is known to be one of PK's 4-ulp unstable probe set.
+2. **`HeterogeneousBandsPublishThroughArrangementAndRetainPositiveShortIntervals(reverse: False)`**
+   - **Error**: `Assert.True() Failure: Expected: True, Actual: False`
+   - **Location**: `RollingNetworkTests.cs:line 439` in `VerifyStationaryShortEnd`
+   - **Details**: `Assert.True(matched >= 0)` failed because the test searches for an ICurve edge with an endpoint vertex matching exact `(-1.5, -2.0, 5.0)`. With the canonical spine frame, the vertex is either shifted slightly or at the opposite end of the blend, so exact coordinate comparison fails.
+3. **`ProjectedRollingCellFailureRestoresTargetAndBothToolsAfterUnion`**
+   - **Error**: `Assert.Equal() Failure: Expected: 901, Actual: 157`
+   - **Location**: `RollingNetworkTests.cs:line 127` in `BodyBoolean2`
+   - **Details**: The test injects memory failure (`InjectAllocationFailure(0)`) at callback stage `ProjectedCellReplacement` to verify rollback restoration to code `PK_ERROR_memory_full` (901). Under the candidate spine frame, `BodyBoolean2` aborts earlier during boundary plane intersection with `PK_ERROR_cant_do_intersect` (157), so the injection point is never reached.
+
+### 4.4 Conclusion
+These 3 failures are **not** merely classification diagnostics:
+- Row 289 probe is an auxiliary boundary classification issue.
+- However, `VerifyStationaryShortEnd` and API 157 in `ProjectedRollingCellFailure` are genuine functional regressions in downstream Boolean / stationary endpoint consumers caused by changing the spine frame signs in `AnalyticRollingCandidate.cs`.
+- Therefore, candidate `9b2f4c6` is **not qualified** for merge or deployment. The spine-frame canonicalization successfully fixes primary lifecycle gates and transverse cut mass, but breaks downstream rolling contracts that depend on the original frame alignment.
