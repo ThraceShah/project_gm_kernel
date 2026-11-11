@@ -9,6 +9,7 @@ using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
+using ProjectGmKernel.Native.Computation;
 using ProjectGmKernel.Native.Computation.Numerics;
 using ProjectGmKernel.Native.Geometry.Evaluation;
 using ProjectGmKernel.Native.Runtime;
@@ -18,7 +19,190 @@ internal enum OwnerDiagnosticStage
     FrozenInputVerified, FrozenProgramSupportVerified, FrozenSourceRecordVerified,
     SourceRootPremiseInherited, InverseUnproven, InverseInteriorProven,
     AdjacentNodeEnclosureProven, FiniteUseResolved, FrozenAssociationVerified,
-    LiveIdentityUnavailable
+    LiveIdentityUnavailable, SourceMathUnproven, FrozenRecordMismatch,
+    SupportMismatch, FiniteUseUnproven, BudgetUnproven
+}
+
+internal enum DiagnosticSide { Interior, Left, Right, Either }
+internal readonly record struct DiagnosticNativeRepresentation(IntervalNumber Native,BufferOffset Cell,DiagnosticSide Side,BufferOffset? NodeKey);
+internal readonly record struct DiagnosticFiniteUse(double First,double Last,KernelSense Sense,bool IncludeFirst,bool IncludeLast,DiagnosticSide RequestedSide);
+internal sealed record DiagnosticStation(OwnerDiagnosticStage Stage,string Reason,List<DiagnosticNativeRepresentation> Representations,
+    bool CompleteCellEnumeration,bool SourceRootPremiseInherited,OwnerDiagnosticStage LiveStage);
+internal sealed class OwnerProofBudget
+{
+    internal BufferCount Count;
+    internal const BufferCount Limit=512;
+    internal void Spend(string stage)
+    {if(Count==Limit)throw new OwnerProofLimit(stage);Count++;Console.WriteLine($"PROOF_CALL n={Count}/{Limit} stage={stage}");}
+}
+internal sealed class OwnerProofLimit(string stage):Exception("owner diagnostic512 exhausted at "+stage);
+
+internal static class GeneratedOwnerMath
+{
+    internal sealed record SourceFact(string Label,OwnerFrozenSnapshot Geometry,IntervalNumber[] FullState,bool Inherited,
+        FrozenSourceTrace? ExpectedTrace=null,FrozenSourceTrace? SuppliedTrace=null,BufferOffset? CertifiedNode=null);
+
+    internal static SourceFact NodeFixture(OwnerFrozenSnapshot candidate,BufferOffset node,string label,OwnerProofBudget budget)
+    {
+        var definition=candidate.Spines[candidate.Spine];var chart=candidate.Charts[definition.ChartOffset+node];
+        var witness=new IntervalNumber[7];var bounds=new IntervalNumber[9];budget.Spend(label+".certified_node_source");
+        var view=CellView(candidate,node);
+        var status=JointNestedBlendEvaluation.BoundSharedSpineWitness(view,candidate.Spine,new(chart.Parameter,chart.Parameter,0,0),bounds,capture:witness);
+        if(status!=AlgorithmStatus.Success)throw new InvalidDataException("certified node fixture unavailable");
+        return new(label,candidate,witness,false,CertifiedNode:node);
+    }
+
+    internal static DiagnosticStation Locate(OwnerFrozenSnapshot candidate,SourceFact source,OwnerProofBudget budget)
+    {
+        if(source.ExpectedTrace!=source.SuppliedTrace)return Failed(OwnerDiagnosticStage.FrozenRecordMismatch,"independent frozen source record mismatch",source);
+        if(GeneratedOwnerInput.SupportDigest(candidate)!=GeneratedOwnerInput.SupportDigest(source.Geometry))return Failed(OwnerDiagnosticStage.SupportMismatch,"independent common-support digest mismatch",source);
+        var consistency=CheckSource(candidate,source.FullState,budget,source.Label);
+        if(consistency!=null)return Failed(OwnerDiagnosticStage.SourceMathUnproven,consistency,source);
+        if(source.Inherited&&!MemoryMarshal.AsBytes(source.FullState.AsSpan()).SequenceEqual(MemoryMarshal.AsBytes(source.Geometry.Witness.AsSpan())))
+            return Failed(OwnerDiagnosticStage.FrozenRecordMismatch,"full7 differs from the pinned captured source-root premise",source);
+        // Source existence comes from the accepted frozen source certificate,
+        // or a new certified-node fixture. Residual zero containment above is
+        // only a consistency check and is never its replacement.
+        if(!source.Inherited&&!source.CertifiedNode.HasValue)return Failed(OwnerDiagnosticStage.SourceMathUnproven,"source root existence premise missing",source);
+        var program=candidate.Program;var definition=candidate.Spines[candidate.Spine];var charts=candidate.Charts.AsSpan(definition.ChartOffset,definition.ChartCount);
+        var roots=new List<DiagnosticNativeRepresentation>();var unresolved=false;
+        for(BufferOffset cell=0;cell<charts.Length-1;cell++)
+        {
+            budget.Spend(source.Label+".prepare.cell"+cell);var status=SpineParameterMap.Prepare(program,candidate.Spine,cell,out var prepared);
+            if(status!=AlgorithmStatus.Success){unresolved=true;Console.WriteLine($"CELL_ASSOC source={source.Label} cell={cell} state=PrepareUnproven status={status}");continue;}
+            Scan(cell,prepared,charts[cell].Parameter,charts[cell+1].Parameter,0);
+        }
+        var stage=unresolved||roots.Count==0?OwnerDiagnosticStage.InverseUnproven:
+            roots.Any(a=>a.NodeKey.HasValue)?OwnerDiagnosticStage.AdjacentNodeEnclosureProven:OwnerDiagnosticStage.InverseInteriorProven;
+        Console.WriteLine($"ENUMERATION source={source.Label} cells={charts.Length-1} unresolved={unresolved} retained_representations={roots.Count} stage={stage} live=LiveIdentityUnavailable inherited_source_root_premise={source.Inherited}");
+        return new(stage,unresolved?"some compatible finite domain remains unproved":roots.Count==0?"no proven association":"all compatible cells considered",roots,!unresolved,source.Inherited,OwnerDiagnosticStage.LiveIdentityUnavailable);
+
+        void Scan(BufferOffset cell,SpineParameterCell prepared,double first,double last,BufferCount depth)
+        {
+            var point=new IntervalVector(source.FullState[0],source.FullState[1],source.FullState[2]);budget.Spend(source.Label+".partial.cell"+cell+".depth"+depth);
+            var status=SpineParameterMap.Interval(prepared,new(new(first,last),1),point,out var residual);
+            if(status!=AlgorithmStatus.Success){unresolved=true;Console.WriteLine($"CELL_ASSOC source={source.Label} cell={cell} state=ResidualUnproven");return;}
+            if(!residual.Value.ContainsZero){Console.WriteLine($"CELL_ASSOC source={source.Label} cell={cell} domain=[{first:R},{last:R}] state=GaugeExcluded");return;}
+            if(source.CertifiedNode.HasValue)
+            {
+                var node=source.CertifiedNode.Value;var cells=definition.ChartCount-1;
+                var own=node==0?cell==0||cell==cells-1:cell==node-1||cell==node;
+                if(own)
+                {
+                    var t=node==0?(cell==0?candidate.First:candidate.Last):candidate.Charts[definition.ChartOffset+node].Parameter;
+                    if(t>=first&&t<=last)
+                    {
+                        var endpoint=node==0?(cell==0?prepared.First:prepared.Last):cell==node?prepared.First:prepared.Last;
+                        var original=candidate.Nodes[definition.ChartOffset+node];
+                        if(endpoint.Key!=original.Key||!Same(endpoint.Normal,original.Normal)||endpoint.Distance!=original.Distance
+                            ||!Same(endpoint.NormalDerivative,original.NormalDerivative)||endpoint.DistanceDerivative!=original.DistanceDerivative)
+                        {unresolved=true;Console.WriteLine($"CELL_ASSOC source={source.Label} cell={cell} state=SharedNodeEquationMismatch");return;}
+                        Branch(cell,new(t),cell==node?DiagnosticSide.Right:node==0&&cell==0?DiagnosticSide.Right:DiagnosticSide.Left,endpoint.Key);return;
+                    }
+                }
+            }
+            budget.Spend(source.Label+".inverse.cell"+cell);status=GeneratedPlaneParameterMap.Inverse(prepared,point,first,last,out var root);
+            if(status==AlgorithmStatus.Success){Branch(cell,root,DiagnosticSide.Interior,null);return;}
+            // Monotone endpoint exclusion is a genuine finite-domain proof.
+            // A failed Inverse itself is not treated as exclusion.
+            if(!residual.Derivative.ContainsZero)
+            {
+                budget.Spend(source.Label+".endpoint_pair.cell"+cell);
+                SpineParameterMap.Interval(prepared,new(first,0),point,out var a);SpineParameterMap.Interval(prepared,new(last,0),point,out var b);
+                if(a.Value.Lower>0&&b.Value.Lower>0||a.Value.Upper<0&&b.Value.Upper<0)
+                {Console.WriteLine($"CELL_ASSOC source={source.Label} cell={cell} state=MonotoneEndpointExcluded");return;}
+                // No source-box snap to a node or subinterval boundary.
+                unresolved=true;Console.WriteLine($"CELL_ASSOC source={source.Label} cell={cell} domain=[{first:R},{last:R}] state=EndpointOrAdjacentEnclosureUnproven inverse={status}");return;
+            }
+            if(depth==8){unresolved=true;Console.WriteLine($"CELL_ASSOC source={source.Label} cell={cell} state=RootMultiplicityUnproven depth8");return;}
+            var middle=first+(last-first)*.5;if(!(first<middle&&middle<last)){unresolved=true;return;}
+            Scan(cell,prepared,first,middle,depth+1);Scan(cell,prepared,middle,last,depth+1);
+        }
+        void Branch(BufferOffset cell,IntervalNumber native,DiagnosticSide side,BufferOffset? key)
+        {
+            var bounds=new IntervalNumber[9];var captured=new IntervalNumber[7];var view=CellView(candidate,cell);
+            budget.Spend(source.Label+".target_full7.cell"+cell);
+            var status=JointNestedBlendEvaluation.BoundSharedSpineWitness(view,candidate.Spine,new(native.Lower,native.Upper,0,0),bounds,capture:captured);
+            if(status!=AlgorithmStatus.Success){unresolved=true;Console.WriteLine($"CELL_ASSOC source={source.Label} cell={cell} state=TargetJointUnproven status={status}");return;}
+            for(var axis=0;axis<7;axis++)if(Separated(captured[axis],source.FullState[axis]))
+            {Console.WriteLine($"CELL_ASSOC source={source.Label} cell={cell} state=FullSevenStateBranchExcluded axis={axis}");return;}
+            budget.Spend(source.Label+".shared_equation_uniqueness.cell"+cell);
+            status=JointNestedBlendEvaluation.BoundSharedSpineWitness(view,candidate.Spine,new(native.Lower,native.Upper,0,0),bounds,require:source.FullState);
+            if(status!=AlgorithmStatus.Success){unresolved=true;Console.WriteLine($"CELL_ASSOC source={source.Label} cell={cell} state=FullSevenStateContainmentUnproven status={status}");return;}
+            roots.Add(new(native,cell,side,key));Console.WriteLine($"CELL_ASSOC source={source.Label} cell={cell} state={(key.HasValue?"CertifiedSharedNode":"InverseInteriorProven")} native=[{native.Lower:R},{native.Upper:R}] side={side} node_key={key?.ToString()??"none"} common_support_and_foot_premise=True source_root_premise={(source.Inherited?"InheritedAcceptedFrozenCertificate":"CertifiedNodeFixture")}");
+        }
+    }
+
+    internal static DiagnosticStation ResolveUse(DiagnosticStation station,DiagnosticFiniteUse use,OwnerProofBudget budget,string label)
+    {
+        budget.Spend(label+".finite_use");
+        if(!station.CompleteCellEnumeration||station.Stage==OwnerDiagnosticStage.InverseUnproven)return station with{Stage=OwnerDiagnosticStage.FiniteUseUnproven,Reason="incomplete carrier inverse enumeration"};
+        if(!(use.First<use.Last)||use.Sense is not (1 or -1))return station with{Stage=OwnerDiagnosticStage.FiniteUseUnproven,Reason="invalid declared diagnostic use"};
+        var selected=new List<DiagnosticNativeRepresentation>();var ambiguous=false;var sideConflict=false;
+        foreach(var root in station.Representations)
+        {
+            if(root.Native.Upper<use.First||root.Native.Lower>use.Last)continue;
+            if(root.Native.Lower<use.First||root.Native.Upper>use.Last){ambiguous=true;continue;}
+            var singleton=root.Native.Lower==root.Native.Upper;var t=root.Native.Lower;
+            if(singleton&&(t==use.First&&!use.IncludeFirst||t==use.Last&&!use.IncludeLast))continue;
+            if(root.Side!=DiagnosticSide.Interior)
+            {
+                var needed=t==use.First?DiagnosticSide.Right:t==use.Last?DiagnosticSide.Left:use.Sense>0?DiagnosticSide.Right:DiagnosticSide.Left;
+                if(root.Side!=needed)continue;
+                if(use.RequestedSide!=DiagnosticSide.Either&&use.RequestedSide!=root.Side){sideConflict=true;continue;}
+            }
+            selected.Add(root);
+        }
+        if(ambiguous||selected.Count==0)return station with{Stage=OwnerDiagnosticStage.FiniteUseUnproven,Reason=ambiguous?"root enclosure crosses finite-use boundary":sideConflict?"param side conflicts with explicit use":"certified root excluded by finite use",Representations=selected};
+        if(selected.Select(a=>(a.Native.Lower,a.Native.Upper)).Distinct().Count()!=1)
+            return station with{Stage=OwnerDiagnosticStage.FiniteUseUnproven,Reason="cyclic two-native-representative ownership ambiguous",Representations=selected};
+        return station with{Stage=OwnerDiagnosticStage.FiniteUseResolved,Reason="declared diagnostic finite use and side resolved; live identity unavailable",Representations=selected};
+    }
+
+    internal static bool NamedNodeD2(OwnerFrozenSnapshot candidate,SourceFact source,OwnerProofBudget budget)
+    {
+        if(!source.CertifiedNode.HasValue)return false;var complete=true;var node=source.CertifiedNode.Value;var definition=candidate.Spines[candidate.Spine];var cells=definition.ChartCount-1;
+        foreach(var side in new[]{DiagnosticSide.Left,DiagnosticSide.Right})
+        {
+            var cell=side==DiagnosticSide.Right?node:node==0?cells-1:node-1;
+            var t=node==0&&side==DiagnosticSide.Left?candidate.Last:candidate.Charts[definition.ChartOffset+node].Parameter;
+            var view=CellView(candidate,cell);
+            foreach(var axis in new[]{new KernelVector3{X=1},new KernelVector3{Y=1},new KernelVector3{Z=1}})
+            {
+                budget.Spend(source.Label+".named_D2."+side);
+                var status=JointNestedBlendEvaluation.BoundSpineProjectedAcceleration(view,candidate.Spine,new(t,t,0,0),axis,out var value);
+                complete&=status==AlgorithmStatus.Success;
+                Console.WriteLine($"NODE_D2 source={source.Label} side={side} cell={cell} T={t:R} axis=({axis.X},{axis.Y},{axis.Z}) status={status} bound=[{value.Lower:R},{value.Upper:R}] no_average=True");
+            }
+        }
+        return complete;
+    }
+    internal static NestedBlendProgram CellView(OwnerFrozenSnapshot candidate,BufferOffset cell)
+    {
+        var definitions=(BlendSpineInstruction[])candidate.Spines.Clone();definitions[candidate.Spine].ChartOffset+=cell;definitions[candidate.Spine].ChartCount=2;
+        return candidate.Program.WithSpines(definitions);
+    }
+    private static string? CheckSource(OwnerFrozenSnapshot candidate,ReadOnlySpan<IntervalNumber> source,OwnerProofBudget budget,string label)
+    {
+        budget.Spend(label+".common_seven_state_consistency");if(source.Length!=7)return "full7 length";
+        for(var i=0;i<7;i++)if(!source[i].Finite)return "nonfinite full7";
+        var definition=candidate.Spines[candidate.Spine];var first=candidate.Surfaces[definition.First];var second=candidate.Surfaces[definition.Second];
+        var rolling=first.IsBlend?first:second;var plane=first.IsBlend?second:first;var child=candidate.Spines[rolling.Spine];
+        if(!rolling.IsBlend||plane.IsBlend||plane.IsBSpline||plane.Analytic.Kind!=SurfaceClass.Plane||Math.Abs(rolling.Range0)!=Math.Abs(rolling.Range1)
+            ||child.Curve.Kind is not (CurveClass.Circle or CurveClass.Ellipse)||SpineParameterMap.Periodic(child))return "unsupported frozen common-equation layout";
+        var childCharts=candidate.Charts.AsSpan(child.ChartOffset,child.ChartCount);
+        if(source[6].Lower<childCharts[0].Parameter||source[6].Upper>childCharts[^1].Parameter)return "finite child branch not wholly contained; no periodic lift";
+        var status=SpineParameterMap.Interval(child.Curve,new(source[6],0),out var exact,out var tangent);if(status!=AlgorithmStatus.Success)return "explicit child unproved";
+        var center=new IntervalVector(source[3],source[4],source[5]);var point=new IntervalVector(source[0],source[1],source[2]);
+        var delta=center-exact;if(!delta.X.Value.ContainsZero||!delta.Y.Value.ContainsZero||!delta.Z.Value.ContainsZero)return "explicit child phase/center constraint excluded";
+        if(!IntervalVector.Dot(point-center,tangent).Value.ContainsZero)return "finite foot stationarity excluded";
+        if(!((point-center).Norm().Value-Math.Abs(rolling.Range0)).ContainsZero)return "rolling support equation excluded";
+        if(!IntervalVector.Dot(point-new IntervalVector(plane.Analytic.Origin),new IntervalVector(plane.Analytic.Axis)).Value.ContainsZero)return "plane support equation excluded";
+        return null;
+    }
+    private static bool Separated(IntervalNumber a,IntervalNumber b)=>a.Upper<b.Lower||b.Upper<a.Lower;
+    private static bool Same(in KernelVector3 a,in KernelVector3 b)=>a.X.Equals(b.X)&&a.Y.Equals(b.Y)&&a.Z.Equals(b.Z);
+    private static DiagnosticStation Failed(OwnerDiagnosticStage stage,string reason,SourceFact source)=>new(stage,reason,[],false,source.Inherited,OwnerDiagnosticStage.LiveIdentityUnavailable);
 }
 internal readonly record struct FrozenSourceTrace(DiagnosticCurveTag Source,DiagnosticGeneration Generation,
     DiagnosticCurveTag Target,string Occurrence,DiagnosticCertificateKind Certificate,DiagnosticWitnessId Witness,
