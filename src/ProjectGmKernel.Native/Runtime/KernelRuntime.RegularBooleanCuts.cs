@@ -502,7 +502,7 @@ internal static unsafe partial class KernelRuntime
                 }
                 else
                 {
-                    error=LocateCertifiedCut(curve,roots[i],out t,out cutLocators[i],out var handled);
+                    error=LocateCertifiedCut(curve,roots[i],out t,out cutLocators[i],out var handled,input,sourceFaces);
                     if(!handled&&hasSection&&TryFiniteSectionContactEnd(section,sectionPlane,roots[i],out var sectionEnd))
                     {handled=true;t=sectionEnd;cutLocators[i]=new(t);}
                     if(!handled)error=CurveParameteriseVectorCore(curve.Curve,p,&t);

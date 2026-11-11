@@ -13,11 +13,15 @@ internal static unsafe partial class KernelRuntime
         ReadOnlySpan<IntervalNumber> witness,CurveTag source,CurveTag target);
     [ThreadStatic] internal static CutProjectionTrace? TraceCutProjection;
 
-    private static int LocateCertifiedCut(in SheetCutCurve cut,in RegularBoundaryRoot root,out double parameter,out IntervalNumber isolation,out bool handled)
+    private static int LocateCertifiedCut(in SheetCutCurve cut,in RegularBoundaryRoot root,out double parameter,out IntervalNumber isolation,out bool handled,
+        scoped in RegularBoundaryView ownerInput=default,scoped ReadOnlySpan<FaceSlot> ownerSources=default)
     {
         parameter=0;isolation=new(double.NaN,double.NaN);handled=false;
         if(root.Certified==ExplicitPlaneCertificate)
+        {
+            PreviewExplicitGeneratedOwner(cut,root,ownerInput,ownerSources);
             return LocateCertifiedLineCut(cut,root,ref parameter,ref isolation,out handled);
+        }
         if(root.Certified==PlanePairBlendLineCertificate)
             return LocateCertifiedBladeCut(cut,root,ref parameter,ref isolation,out handled);
         if(root.Certified==PlanePairCylinderLineCertificate
@@ -76,7 +80,7 @@ internal static unsafe partial class KernelRuntime
             }
             var program=GetNestedBlendProgram(to.ProgramBlock,to.ProgramSurfaceCount,to.ProgramSpineCount,to.ProgramChartCount,to.ProgramScalarCount);
             return LocateInCertifiedCutChart(cut,root,compiler.View,sourceSpine,sourceFirst,
-                program,to.ProgramSpine,SameSheetSupport(to.Surface0Tag,root.ContactSurface),out parameter,out isolation,out handled);
+                program,to.ProgramSpine,SameSheetSupport(to.Surface0Tag,root.ContactSurface),out parameter,out isolation,out handled,ownerInput,ownerSources);
         }
         finally{CommandScratch.ThreadArenaOffset=checkpoint;}
     }
@@ -282,7 +286,7 @@ internal static unsafe partial class KernelRuntime
 
     private static int LocateInCertifiedCutChart(in SheetCutCurve cut,in RegularBoundaryRoot root,
         in NestedBlendProgram sourceProgram,BlendSpineIndex sourceSpine,bool sourceFirst,in NestedBlendProgram program,BlendSpineIndex cutSpine,bool targetFirst,
-        out double parameter,out IntervalNumber isolation,out bool handled)
+        out double parameter,out IntervalNumber isolation,out bool handled,scoped in RegularBoundaryView ownerInput,scoped ReadOnlySpan<FaceSlot> ownerSources)
     {
         parameter=0;isolation=new(double.NaN,double.NaN);handled=false;
         var sourceDefinition=sourceProgram.Spines[sourceSpine];var definition=program.Spines[cutSpine];
@@ -305,6 +309,7 @@ internal static unsafe partial class KernelRuntime
         Span<IntervalNumber> witness=stackalloc IntervalNumber[sourceSupport.IsBlend?7:3];
         if(JointNestedBlendEvaluation.BoundSharedSpineWitness(sourceProgram,sourceSpine,new(root.Root.Lower,root.Root.Upper,0,0),bounds,capture:witness)!=AlgorithmStatus.Success)
             return ParasolidConstants.PK_ERROR_cant_do_intersect;
+        PreviewGeneratedCarrierOwner(cut,root,ownerInput,ownerSources,sourceProgram,sourceSpine,program,cutSpine,witness);
         TraceCutProjection?.Invoke(program,cutSpine,cut.First,cut.Last,witness,root.Curve,cut.Curve);
         return LocateCertifiedChart(cut,program,cutSpine,witness,out parameter,out isolation);
     }

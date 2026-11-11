@@ -86,6 +86,7 @@ global using EntityGeneration = int;
 global using AllocationSequence = long;
 global using KernelThreadId = int;
 global using KernelSessionId = int;
+global using CommandLifetimeId = long;
 global using KernelClassCode = int;
 global using KernelFunctionId = int;
 global using KernelChainType = int;

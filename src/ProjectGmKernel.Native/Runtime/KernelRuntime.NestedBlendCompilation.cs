@@ -28,6 +28,7 @@ internal static unsafe partial class KernelRuntime
         private Span<double> scalars;
         private BufferCount ns,nc,nh,nd;
         internal readonly NestedBlendProgram View=>new(surfaces[..ns],spines[..nc],charts[..nh],scalars[..nd],CommandScratch.Current.AvailableSpanOfDoubles());
+        internal readonly ReadOnlySpan<SurfTag> SurfaceTags=>surfaceTags[..ns];
         public NestedProgramCompiler()
         {
             ns=nc=nh=nd=0;surfaces=NestedWorkspace<BlendSurfaceInstruction>(NestedSurfaceLimit);spines=NestedWorkspace<BlendSpineInstruction>(NestedSpineLimit);

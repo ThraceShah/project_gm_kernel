@@ -227,6 +227,9 @@ internal sealed class SessionDispatchState
     private KernelThreadId exclusiveChainOwner;
     private BufferCount concurrentChains;
     [ThreadStatic] private static int depth;
+    private static CommandLifetimeId nextOwnerCommand;
+    [ThreadStatic] private static CommandLifetimeId ownerCommand;
+    internal CommandLifetimeId OwnerCommand => ownerCommand;
     public bool IsExecuting => depth != 0;
 
     // A waiting PK partition-lock call must not keep the exclusive command
@@ -271,6 +274,7 @@ internal sealed class SessionDispatchState
         }
         var claim = Acquire(ref descriptor);
         depth = 1;
+        ownerCommand = Interlocked.Increment(ref nextOwnerCommand);
         try
         {
             return KernelRuntime.ExecuteAuthorized(claim.Session, claim.Context, descriptor.AccessKind,
@@ -278,6 +282,7 @@ internal sealed class SessionDispatchState
         }
         finally
         {
+            ownerCommand = 0;
             depth = 0;
             lock (Gate)
             {
