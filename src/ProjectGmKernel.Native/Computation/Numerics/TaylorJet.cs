@@ -48,7 +48,7 @@ internal struct TaylorJet
     }
     internal static void SinCos(TaylorJet a,out TaylorJet sin,out TaylorJet cos)
     {
-        var pair=Math.SinCos(a[0]);sin=new(pair.Sin,a.Order);cos=new(pair.Cos,a.Order);
+        var pair=Geometry.Evaluation.EvaluationMath.QuadrantSinCos(a[0]);sin=new(pair.Sin,a.Order);cos=new(pair.Cos,a.Order);
         for(var k=1;k<=a.Order;k++)
         {
             for(var i=1;i<=k;i++){sin[k]+=i*a[i]*cos[k-i];cos[k]-=i*a[i]*sin[k-i];}

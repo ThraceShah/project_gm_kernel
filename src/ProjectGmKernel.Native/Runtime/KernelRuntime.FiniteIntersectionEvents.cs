@@ -218,33 +218,52 @@ internal static unsafe partial class KernelRuntime
             var source=original.IndexOf(band.Source);if(source<0)return Generated.ParasolidConstants.PK_ERROR_bad_loop;
             var curve=Curves[GetCurveSlotByTag(input.Edges[source].Curve)];
             if(curve.Class==CurveClass.Ellipse&&Surfaces[GetSurfaceSlotByTag(band.Surface)].Class==SurfaceClass.BlendSurface)
-            for(var e=0;e<original.Length;e++)
             {
-                var sourceSlot=original[e];if(sourceSlot<0)continue;
-                var member=sourceSlot==band.Source;
-                foreach(ref readonly var split in subdivisions)
-                    member|=split.Band==bandIndex&&(split.Before==sourceSlot||split.After==sourceSlot);
-                if(!member)continue;
-                if(count==results.Length)return Generated.ParasolidConstants.PK_ERROR_not_implemented;
-                var edge=input.Edges[e];var sourceEdge=Edges[sourceSlot];
-                var certificate=NewFiniteEventResult(edge,e,band.Surface);
-                for(var end=0;end<2;end++)
+                var spineTag=BlendedEdgeDataPool[Surfaces[GetSurfaceSlotByTag(band.Surface)].DataIndex].SpineTag;
+                var spineCurve=Curves[GetCurveSlotByTag(spineTag)];
+                var sigmaX=1.0;var sigmaY=1.0;
+                if(spineCurve.Class==CurveClass.Ellipse)
                 {
-                    var parameter=end==0?band.First:band.Last;
-                    LiftPeriodicEdgeParameter(edge.Curve,edge.Start,edge.End,ref parameter);
-                    foreach(var contact in points)if(contact.Band==band.Surface&&parameter>=contact.First&&parameter<=contact.Last)
-                    {
-                        var positive=LocalSenseSign(curve.Sense)>0;
-                        if(sourceEdge.StartVertex==contact.Vertex)parameter=positive?edge.Start:edge.End;
-                        else if(sourceEdge.EndVertex==contact.Vertex)parameter=positive?edge.End:edge.Start;
-                    }
-                    if(parameter<edge.Start||parameter>edge.End)continue;
-                    var error=FiniteRollingEndpointRoot(sourceSlot,parameter,out var root);if(error!=0)return error;
-                    if(certificate.Count++==0)certificate.FirstRoot=root;else certificate.SecondRoot=root;
+                    ref readonly var cData=ref EllipseDataPool[curve.DataIndex];
+                    ref readonly var sData=ref EllipseDataPool[spineCurve.DataIndex];
+                    var cRef=EvaluationMath.Vector(cData.RefDirX,cData.RefDirY,cData.RefDirZ);
+                    var sRef=EvaluationMath.Vector(sData.RefDirX,sData.RefDirY,sData.RefDirZ);
+                    var cAxis=EvaluationMath.Vector(cData.AxisX,cData.AxisY,cData.AxisZ);
+                    var sAxis=EvaluationMath.Vector(sData.AxisX,sData.AxisY,sData.AxisZ);
+                    sigmaX=Math.Sign(EvaluationMath.Dot(sRef,cRef));
+                    var sigmaZ=Math.Sign(EvaluationMath.Dot(sAxis,cAxis));
+                    sigmaY=sigmaX*sigmaZ;
                 }
-                certificate.State=certificate.Count==0?FiniteIntersectionState.Empty:FiniteIntersectionState.Complete;
-                certificate.Relation=certificate.Count==0?SurfacePairRelation.Empty:SurfacePairRelation.PointContact;
-                results[count++]=certificate;
+                for(var e=0;e<original.Length;e++)
+                {
+                    var sourceSlot=original[e];if(sourceSlot<0)continue;
+                    var member=sourceSlot==band.Source;
+                    foreach(ref readonly var split in subdivisions)
+                        member|=split.Band==bandIndex&&(split.Before==sourceSlot||split.After==sourceSlot);
+                    if(!member)continue;
+                    if(count==results.Length)return Generated.ParasolidConstants.PK_ERROR_not_implemented;
+                    var edge=input.Edges[e];var sourceEdge=Edges[sourceSlot];
+                    var certificate=NewFiniteEventResult(edge,e,band.Surface);
+                    for(var end=0;end<2;end++)
+                    {
+                        var spineU=end==0?band.First:band.Last;
+                        var (sinU,cosU)=EvaluationMath.QuadrantSinCos(spineU);
+                        var parameter=Math.Atan2(sigmaY*sinU,sigmaX*cosU);
+                        LiftPeriodicEdgeParameter(edge.Curve,edge.Start,edge.End,ref parameter);
+                        foreach(var contact in points)if(contact.Band==band.Surface&&spineU>=contact.First&&spineU<=contact.Last)
+                        {
+                            var positive=LocalSenseSign(curve.Sense)>0;
+                            if(sourceEdge.StartVertex==contact.Vertex)parameter=positive?edge.Start:edge.End;
+                            else if(sourceEdge.EndVertex==contact.Vertex)parameter=positive?edge.End:edge.Start;
+                        }
+                        if(parameter<edge.Start||parameter>edge.End)continue;
+                        var error=FiniteRollingEndpointRoot(sourceSlot,parameter,out var root);if(error!=0)return error;
+                        if(certificate.Count++==0)certificate.FirstRoot=root;else certificate.SecondRoot=root;
+                    }
+                    certificate.State=certificate.Count==0?FiniteIntersectionState.Empty:FiniteIntersectionState.Complete;
+                    certificate.Relation=certificate.Count==0?SurfacePairRelation.Empty:SurfacePairRelation.PointContact;
+                    results[count++]=certificate;
+                }
             }
             foreach(var contact in points)if(contact.Band==band.Surface)
             {

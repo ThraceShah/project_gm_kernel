@@ -61,4 +61,28 @@ internal static class EvaluationMath
 
     internal static (double Sin, double Cos) Differentiate(double sin, double cos, DerivativeOrder order)
         => (order & 3) switch { 0 => (sin, cos), 1 => (cos, -sin), 2 => (-sin, -cos), _ => (-cos, sin) };
+
+    internal static (double Sin, double Cos) QuadrantSinCos(double t)
+    {
+        if (double.IsFinite(t))
+        {
+            const double halfPi = Math.PI * 0.5;
+            var ratio = t / halfPi;
+            var k = Math.Round(ratio);
+            if (ratio == k && Math.Abs(k) <= 1000)
+            {
+                var q = (int)k & 3;
+                if (q < 0) q += 4;
+                return q switch
+                {
+                    0 => (0.0, 1.0),
+                    1 => (1.0, 0.0),
+                    2 => (0.0, -1.0),
+                    3 => (-1.0, 0.0),
+                    _ => Math.SinCos(t)
+                };
+            }
+        }
+        return Math.SinCos(t);
+    }
 }

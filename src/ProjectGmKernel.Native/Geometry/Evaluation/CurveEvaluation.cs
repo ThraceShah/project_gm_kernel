@@ -28,7 +28,7 @@ internal static class CurveEvaluation
         if (order >= output.Length) return AlgorithmStatus.OutputTooSmall;
         var x = Vector(circle.RefDirX, circle.RefDirY, circle.RefDirZ);
         var y = Cross(Vector(circle.AxisX, circle.AxisY, circle.AxisZ), x);
-        var (sin, cos) = Math.SinCos(t);
+        var (sin, cos) = QuadrantSinCos(t);
         tangent = Unit(Add(Scale(x, -sin), Scale(y, cos)));
         for (DerivativeOrder i = 0; i <= order; i++)
         {
@@ -49,7 +49,7 @@ internal static class CurveEvaluation
         if (order >= output.Length) return AlgorithmStatus.OutputTooSmall;
         var x = Vector(ellipse.RefDirX, ellipse.RefDirY, ellipse.RefDirZ);
         var y = Cross(Vector(ellipse.AxisX, ellipse.AxisY, ellipse.AxisZ), x);
-        var (sin, cos) = Math.SinCos(t);
+        var (sin, cos) = QuadrantSinCos(t);
         tangent = Unit(Add(Scale(x, -ellipse.R1 * sin), Scale(y, ellipse.R2 * cos)));
         for (DerivativeOrder i = 0; i <= order; i++)
         {
