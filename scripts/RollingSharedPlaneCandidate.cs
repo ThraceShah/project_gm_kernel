@@ -11,8 +11,8 @@ using ProjectGmKernel.Native.Computation.Numerics;
 using ProjectGmKernel.Native.Geometry.Evaluation;
 using ProjectGmKernel.Native.Runtime;
 
-if(args.Length==3&&args[0] is "--replay" or "--inspect")
-{Replay(args[1],args[2],args[0]=="--inspect");return;}
+if(args.Length>=3&&args[0] is "--replay" or "--inspect")
+{Replay(args,args[0]=="--inspect");return;}
 if(args.Length!=4)throw new ArgumentException("Original P, S, provenance JSON, new v2 output; or --inspect/--replay frozen-v2 expected-sha256");
 var p=Load(args[0]);var s=Load(args[1]);
 if(p.ProgramHash!=s.ProgramHash||p.Spine!=s.Spine||p.First!=s.First||p.Last!=s.Last)throw new Exception("P/S frozen program mismatch");
@@ -72,9 +72,10 @@ Console.WriteLine($"IDENTITY provenance_sha256={Convert.ToHexStringLower(SHA256.
 Console.WriteLine($"CHILD finite=[{childCharts[0].Parameter:R},{childCharts[^1].Parameter:R}] limits={child.StartType}/{child.EndType} periodic=False; no parameter lift");
 Qualify(program,p.Spine,budget);Environment.ExitCode=1;
 
-static void Qualify(in NestedBlendProgram program,BufferOffset spine,ProofBudget budget)
+static void Qualify(in NestedBlendProgram program,BufferOffset spine,ProofBudget budget,BufferOffset firstCell=0,BufferOffset lastCell=-1,bool reuseTransitions=false)
 {
 var definition=program.Spines[spine];var original=program.Charts.Slice(definition.ChartOffset,definition.ChartCount);var cells=original.Length-1;
+if(lastCell<0)lastCell=cells-1;if(firstCell<0||lastCell<firstCell||lastCell>=cells)throw new ArgumentOutOfRangeException(nameof(firstCell));
 var firstSupport=program.Surfaces[definition.First];var secondSupport=program.Surfaces[definition.Second];var rolling=firstSupport.IsBlend?firstSupport:secondSupport;
 var child=program.Spines[rolling.Spine];var childCharts=program.Charts.Slice(child.ChartOffset,child.ChartCount);var nodes=program.GeneratedNodes;
 Span<IntervalNumber> bounds=stackalloc IntervalNumber[9],state=stackalloc IntervalNumber[7];
@@ -83,12 +84,22 @@ var transitionStates=new string[cells];var cellStates=new string[cells];var foot
 var transitions=0;var finite=0;var globalFeet=0;
 try
 {
-    for(BufferOffset i=0;i<cells;i++)
+    for(BufferOffset i=firstCell;i<=lastCell;i++)
     {
         var status=Bound(program,spine,i,original[i].Parameter,original[i].Parameter,bounds,roots.AsSpan(7*i,7),default,budget);
         if(status!=AlgorithmStatus.Success)throw new Unproven($"node={i} canonical root status={status}");
     }
-    for(BufferOffset i=0;i<cells;i++)
+    var endNode=(lastCell+1)%cells;
+    if(endNode<firstCell||endNode>lastCell)
+    {
+        // Obtain the required boundary witness in the final new cell's end
+        // equation. This does not rerun cell0's finite interval/foot gate.
+        var status=Bound(program,spine,lastCell,original[lastCell+1].Parameter,original[lastCell+1].Parameter,bounds,roots.AsSpan(7*endNode,7),default,budget);
+        Console.WriteLine($"RANGE_END_WITNESS node={endNode} key={nodes[definition.ChartOffset+lastCell+1].Key} from_cell={lastCell} at_native={original[lastCell+1].Parameter:R} status={status}; prior cyclic transition evidence remains separate");
+        if(status!=AlgorithmStatus.Success)throw new Unproven($"range end node={endNode} status={status}");
+    }
+    if(reuseTransitions)Console.WriteLine($"PRIOR_TRANSITIONS count={cells} retained_from_hash_checked_evidence=True none_rerun=True; not counted as new checks");
+    else for(BufferOffset i=0;i<cells;i++)
     {
         var next=(i+1)%cells;var a=nodes[definition.ChartOffset+i+1];var b=nodes[definition.ChartOffset+next];
         if(a.Key!=b.Key||!Same(a.Normal,b.Normal)||a.Distance!=b.Distance||!Same(a.NormalDerivative,b.NormalDerivative)||a.DistanceDerivative!=b.DistanceDerivative)
@@ -97,7 +108,7 @@ try
         Console.WriteLine($"TRANSITION cell={i}/{next} cyclic={next==0} shared_key={a.Key} identical_g_and_gT=True root_in_target_uniqueness_box={status} child_lift=False");
         if(status!=AlgorithmStatus.Success)throw new Unproven($"transition={i}/{next} shared root status={status}");transitions++;
     }
-    for(BufferOffset i=0;i<cells;i++)
+    for(BufferOffset i=firstCell;i<=lastCell;i++)
     {
         var next=(i+1)%cells;
         cellStates[i]="PartialOrUnproven";
@@ -108,15 +119,17 @@ try
         ProveUniqueFoot(child.Curve,summaries[i].State,childCharts[0].Parameter,childCharts[^1].Parameter,budget);globalFeet++;footStates[i]="Success";
         Console.WriteLine($"FOOT cell={i} whole_cell=UniqueFiniteFoot finite_child=True calls={budget.Count}");
     }
-    Console.WriteLine($"CORE_COVERAGE finite={finite}/{cells} transitions={transitions}/{cells} unique_finite_foot={globalFeet}/{cells} calls={budget.Count}/{ProofBudget.Limit}; P/S and further identity/owner controls remain required");
+    Console.WriteLine($"CORE_COVERAGE range=[{firstCell},{lastCell}] finite={finite}/{lastCell-firstCell+1} new_transitions={transitions} prior_transitions={(reuseTransitions?cells:0)} unique_finite_foot={globalFeet}/{lastCell-firstCell+1} calls={budget.Count}/{budget.Limit}; P/S and further identity/owner controls remain required");
     Console.WriteLine("QUALIFICATION CoverageUnproven consumer_inverse_not_integrated=True published=False Boolean_not_run=True");
 }
-catch(Unproven e){Console.WriteLine($"STOP CoverageUnproven reason={e.Message} finite={finite}/{cells} transitions={transitions}/{cells} unique_finite_foot={globalFeet}/{cells} calls={budget.Count}/{ProofBudget.Limit} published=False Boolean_not_run=True");}
-for(var i=0;i<cells;i++)Console.WriteLine($"CELL_STATUS cell={i} transition={transitionStates[i]??"NotRun"} finite={cellStates[i]??"NotRun"} finite_foot={footStates[i]??"NotRun"} owner=Unproven leaves={summaries[i].Leaves}");
+catch(Unproven e){Console.WriteLine($"STOP CoverageUnproven reason={e.Message} range=[{firstCell},{lastCell}] finite={finite}/{lastCell-firstCell+1} new_transitions={transitions} prior_transitions={(reuseTransitions?cells:0)} unique_finite_foot={globalFeet}/{lastCell-firstCell+1} calls={budget.Count}/{budget.Limit} published=False Boolean_not_run=True");}
+for(var i=0;i<cells;i++)Console.WriteLine($"CELL_STATUS cell={i} in_current_range={i>=firstCell&&i<=lastCell} transition={transitionStates[i]??(reuseTransitions?"PriorEvidenceNotRerun":"NotRun")} finite={cellStates[i]??"NotRunInThisSegment"} finite_foot={footStates[i]??"NotRunInThisSegment"} owner=Unproven leaves={summaries[i].Leaves}");
 }
 
-static void Replay(string path,string expectedHash,bool inspect)
+static void Replay(string[] args,bool inspect)
 {
+    if(args.Length is not (3 or 7))throw new ArgumentException("Range replay requires first-cell,last-cell,prior-log,prior-sha256 together");
+    var path=args[1];var expectedHash=args[2];var ranged=args.Length==7;
     using var file=File.OpenRead(PathFromRoot(path));using var reader=new BinaryReader(file);
     var hash=Convert.ToHexStringLower(SHA256.HashData(file));file.Position=0;
     if(!hash.Equals(expectedHash,StringComparison.OrdinalIgnoreCase))throw new InvalidDataException("frozen payload hash mismatch");
@@ -133,10 +146,28 @@ static void Replay(string path,string expectedHash,bool inspect)
     for(var cell=0;cell<definition.ChartCount-1;cell++)if(SpineParameterMap.Prepare(program,spine,cell,out _)!=AlgorithmStatus.Success)throw new InvalidDataException("prepared payload");
     using var identity=JsonDocument.Parse(provenance);
     Console.WriteLine($"REPLAY_INPUT sha256={hash} expected_match=True kind={definition.MapKind} nodes={definition.ChartCount} candidate_preparation=False finite=[{first:R},{last:R}] candidate_generation={identity.RootElement.GetProperty("candidateGeneration").GetInt32()} provenance_sha256={Convert.ToHexStringLower(SHA256.HashData(provenance))}");
+    BufferOffset firstCell=0,lastCell=definition.ChartCount-2;
+    if(ranged)
+    {
+        firstCell=int.Parse(Flag(args,"--first-cell="),System.Globalization.CultureInfo.InvariantCulture);lastCell=int.Parse(Flag(args,"--last-cell="),System.Globalization.CultureInfo.InvariantCulture);
+        if(firstCell<0||lastCell<firstCell||lastCell>=definition.ChartCount-1)throw new ArgumentOutOfRangeException(nameof(firstCell));
+        var prior=File.ReadAllBytes(PathFromRoot(Flag(args,"--prior-log=")));var priorHash=Convert.ToHexStringLower(SHA256.HashData(prior));
+        if(!priorHash.Equals(Flag(args,"--prior-sha256="),StringComparison.OrdinalIgnoreCase))throw new InvalidDataException("prior evidence hash");
+        if(!System.Text.Encoding.UTF8.GetString(prior).Contains($"REPLAY_INPUT sha256={hash} expected_match=True",StringComparison.Ordinal))throw new InvalidDataException("prior evidence payload identity");
+        var keys=string.Join(',',nodes.AsSpan(definition.ChartOffset,definition.ChartCount).ToArray().Select(a=>$"{a.Key}@{a.Parameter:R}"));
+        var rolling=surfaces[definition.First].IsBlend?surfaces[definition.First]:surfaces[definition.Second];var child=spines[rolling.Spine];var childCharts=charts.AsSpan(child.ChartOffset,child.ChartCount);
+        if(SpineParameterMap.Periodic(child))throw new InvalidDataException("finite child branch changed");
+        Console.WriteLine($"SEGMENT_LINK prior_log_sha256={priorHash} prior_payload_identity=True prior_evidence_not_copied_as_new_proof=True range=[{firstCell},{lastCell}] support0={identity.RootElement.GetProperty("support0Tag").GetInt32()}/{identity.RootElement.GetProperty("support0Generation").GetInt32()} support1={identity.RootElement.GetProperty("support1Tag").GetInt32()}/{identity.RootElement.GetProperty("support1Generation").GetInt32()} child=[{childCharts[0].Parameter:R},{childCharts[^1].Parameter:R}] {child.StartType}/{child.EndType}");
+        Console.WriteLine($"SEGMENT_NODE_IDENTITY ordered_keys_and_T={keys}");
+    }
     if(inspect){Console.WriteLine("INSPECT_ONLY joint_bound_queries=0 proof_queries=0 candidate_bytes_unchanged=True");return;}
-    Console.WriteLine("REPLAY_BUDGET max_queries=1024 max_depth=8 preparation_queries_not_repeated=78; original pass had946 proof queries plus78 preparation");
-    Qualify(program,spine,new ProofBudget());Environment.ExitCode=1;
+    var budget=new ProofBudget(ranged?2048:1024);
+    Console.WriteLine($"REPLAY_BUDGET max_queries={budget.Limit} max_depth=8 preparation_queries_not_repeated=78 prior_92d_queries={(ranged?1024:0)} cumulative_ceiling={(ranged?3072:1024)}; no geometry or proof threshold changes");
+    Qualify(program,spine,budget,firstCell,lastCell,ranged);
+    if(ranged)Console.WriteLine($"SEGMENT_WORK current_calls={budget.Count} prior_92d_calls=1024 cumulative_92d_calls={budget.Count+1024}/3072; historical pre92d failed pass remains separate");
+    Environment.ExitCode=1;
 }
+static string Flag(string[] args,string prefix)=>args.Skip(3).Single(a=>a.StartsWith(prefix,StringComparison.Ordinal))[prefix.Length..];
 
 static void Cover(in NestedBlendProgram program,BufferOffset spine,BufferOffset cell,double first,double last,ReadOnlySpan<IntervalNumber> left,ReadOnlySpan<IntervalNumber> right,
     BufferCount depth,CellSummary summary,double childFirst,double childLast,ProofBudget budget)
@@ -235,11 +266,11 @@ sealed class CellSummary
     internal void Include(ReadOnlySpan<IntervalNumber> state)
     {for(var i=0;i<7;i++)State[i]=Leaves==0?state[i]:IntervalNumber.Hull(State[i],state[i]);Leaves++;}
 }
-sealed class ProofBudget
+sealed class ProofBudget(BufferCount limit=1024)
 {
     internal BufferCount Count;
     internal string Context="none";
-    internal const BufferCount Limit=1024;
-    internal void Spend(string phase){if(Count==Limit)throw new Unproven("budget1024 exhausted at "+phase+" "+Context);Count++;}
+    internal readonly BufferCount Limit=limit;
+    internal void Spend(string phase){if(Count==Limit)throw new Unproven($"budget{Limit} exhausted at "+phase+" "+Context);Count++;}
 }
 sealed class Unproven(string message):Exception(message);
