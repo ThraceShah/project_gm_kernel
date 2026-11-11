@@ -128,36 +128,84 @@ Opus's test runner was prematurely terminated after test 14, so test 15 (`Hetero
    - **Location**: `RollingNetworkTests.cs:line 127` in `BodyBoolean2`
    - **Details**: The test injects memory failure (`InjectAllocationFailure(0)`) at callback stage `ProjectedCellReplacement` to verify rollback restoration to code `PK_ERROR_memory_full` (901). Under the candidate spine frame, `BodyBoolean2` aborts earlier during boundary plane intersection with `PK_ERROR_cant_do_intersect` (157), so the injection point is never reached.
 
-### 4.4 Unified Root Cause Discovery: The 1-ULP Frame Basis Inversion
+### 4.4 Downstream Investigation: Distinguishing General Contract Defect vs Fixture Regression Cause
 
-Detailed bit-level comparison across `def-native.dump`, `def-base-self.dump`, and `def-r3-self.dump` reveals the exact mechanism linking all 3 failures:
+#### 4.4.1 General Parameter Mapping Contract Defect (Confirmed Counterexample)
+Comparing the native Parasolid spine frame and the GM carrier curve basis reveals an architectural contract gap:
+- Parasolid native blend spine normal is $(0, +q, +q)$ and major axis is $(0, +q, -q)$.
+- `r3b-support-axis.patch` flipped GM's spine frame from $(0, -q, -q)$ to $(0, +q, +q)$ to match Parasolid native.
+- Downstream in `KernelRuntime.FiniteIntersectionEvents.cs:234` (`ReadRollingFiniteEvents`), `band.First` / `band.Last` are passed directly into carrier curve parameter evaluation:
+  `LiftPeriodicEdgeParameter(edge.Curve, edge.Start, edge.End, ref parameter);`
+- When carrier and spine frame bases differ by reflection/rotation (here $\sigma_X = -1, \sigma_Z = -1, \sigma_Y = +1$), the parameter relationship is $t_{carrier} = \pi - u_{spine} \pmod{2\pi}$.
+- At an arbitrary parameter such as $u = \pi$, evaluating raw on carrier yields $(-1.5000000000000002, -0.5, 3)$, whereas mapped $t = 0$ yields $(-1.5, -2.5, 5)$. This proves that passing spine parameters directly to carrier curves is a general contract defect that requires exact parameter mapping.
 
-1. **Native Parasolid Frame vs Baseline GM Frame**:
-   - Parasolid native blend spine normal is $(0, +q, +q)$ and major axis is $(0, +q, -q)$.
-   - `r3b-support-axis.patch` flipped GM's spine frame from $(0, -q, -q)$ to $(0, +q, +q)$ to match Parasolid native.
-   - This alignment is why standard and transverse lifecycle gates pass with zero faults and 1e-8 mass accuracy.
+#### 4.4.2 Independent Counterproof: Line 234 Does Not Explain Current Fixture Failures
+However, independent tracing by the GPT reviewer disproved that line 234 is the direct cause of the current 3 test failures on the test fixture (`Seed()`):
+- In this specific test fixture, the band is $[\pi/2, 3\pi/2]$ and the source edge interval is $[0, \pi/2]$.
+- For the included cap at $u = \pi/2$, $\pi - \pi/2 = \pi/2$ is a mathematical **fixed point** of the transformation $t = \pi - u$. Both raw and mapped evaluate to the identical point.
+- For the excluded cap at $u = 3\pi/2$, $\pi - 3\pi/2 = -\pi/2 \equiv 3\pi/2$, which falls outside the source edge interval $[0, \pi/2]$.
+- Consequently, while the parameter mapping contract defect at line 234 is real in the general case, it **does not** explain why `VerifyStationaryShortEnd` failed to find $(-1.5, -2.0, 5.0)$, why `BodyBoolean2` returned 157 in `ProjectedRollingCellFailure...`, or why probe row 289 flipped from 5702 to 5703.
 
-2. **Downstream Basis Invariant Violation**:
-   - The rest of GM's `RollingArrangement` was implemented under the invariant that the blend's spine curve shares the exact frame basis $(axis, refDir)$ of the input edge's carrier curve (`band.Source`).
-   - In `KernelRuntime.FiniteIntersectionEvents.cs` (`ReadRollingFiniteEvents` line 234):
-     `LiftPeriodicEdgeParameter(edge.Curve, edge.Start, edge.End, ref parameter);`
-     Here, `edge.Curve` is the carrier curve of `band.Source`, but `parameter` (`band.First = lower`) is in the coordinate frame of the new `spine`. When `spine`'s basis signs are inverted, evaluating `edge.Curve` at `spine`'s parameter shifts the parameter by $\pi$ or flips direction.
-   - `FiniteRollingEndpointRoot` lines 365–367 checks `Math.Abs(parameter - first) <= delta` to match the original edge's vertex. Because of the basis mismatch, `vertex` fails to match (`vertex = -1`), so the exact original vertex is not retained.
+#### 4.4.3 Verified Call Trajectories and Divergence Points for All 3 Regressions
 
-3. **Bit-Level Shift (1 ULP)**:
-   - In `def-base-self` (pre-patch): vertex $X$ was exact `-1.5` (`0xbff8000000000000`).
-   - In `def-r3-self` (candidate): vertex $X$ became `-1.5000000000000002` (`0xbff8000000000001`), exactly 1 ULP off ($2.22 \times 10^{-16}$).
-   - In `KernelTests.RollingNetworkTests.cs:line 435` (`VerifyStationaryShortEnd`):
-     `if (point.X != -1.5 || point.Y != -2 || point.Z != 5) continue;`
-     Fails because `-1.5000000000000002 != -1.5` is true for every vertex.
-   - In `KernelRuntime.StationaryBoundaryEndpoint.cs:line 77`:
-     `ExactPointOnPlaneLevel` requires `(point - plane.Origin).Dot(plane.Axis).Magnitude == 0`.
-     Because of the 1-ULP shift, `Magnitude == 2.22e-16 != 0`, causing `ExactPointOnPlaneLevel` to return false.
-   - When `ExactPointOnPlaneLevel` fails, `TryStationaryNativePlaneEnd` fails and returns `PK_ERROR_cant_do_intersect` (157).
-   - In `ProjectedRollingCellFailureRestoresTargetAndBothToolsAfterUnion`, `BodyBoolean2` hits this plane cut and fails early with 157 before reaching the injected allocation failure callback (expecting 901).
-   - In row 289 probe, the 1-ULP shift pushes the evaluated distance from $1e-8 + 3.8e-16$ to $1e-8 - 5.4e-14$, crossing the $1e-8$ boundary from outside (5702) to on (5703).
+Through direct runtime tracing and bit-exact inspection of the active test runs, the exact divergence points and call paths for all 3 failures are isolated:
 
-### 4.5 Conclusion and Recommendation
-All three regressions originate from a single root cause: **flipping the spine frame signs in `AnalyticRollingCandidate` without updating the downstream parameter translation in `ReadRollingFiniteEvents` and `StationaryBoundaryEndpoint`**.
-- Candidate `9b2f4c6` is **not qualified** for merge or deployment.
-- Primary geometry and lifecycle mass are solved by the canonical frame, but full qualification requires parameter mapping between the canonical spine frame and the input source edge carrier in downstream consumers.
+1. **`VerifyStationaryShortEnd` (`HeterogeneousBands(reverse: false)`)**:
+   - **Call Point**: `tests/KernelTests/RollingNetworkTests.cs:line 435` in `VerifyStationaryShortEnd(body)`.
+   - **Test Logic**: Searches the published body's edges for an `ICurve` edge with an endpoint satisfying `point.X == -1.5 && point.Y == -2.0 && point.Z == 5.0`.
+   - **Published ICurve Edges**:
+     - `edge=27` (tag 627, curve 535, ICurve):
+       - `StartVertex`: `(-1.4999996678118752, -2.00007614662344, 4.999999994201636)`
+       - `EndVertex`: `(-1.5000000000000002, -2.0, 5.0)`
+     - `edge=33` (tag 633, curve 541, ICurve): `(-1.5000000000000002, -2.5, 4.5)` to `(-1.499999667815065, -2.499999994201691, 4.50007614662347)`
+     - `edge=39` (tag 639, curve 547, ICurve): `(-1.4999996678118752, -2.00007614662344, 4.999999994201636)` to `(-1.499999667815065, -2.499999994201691, 4.50007614662347)`
+   - **Exact Discrepancy**:
+     - Expected `point.X`: `-1.5` (`0xbff8000000000000`)
+     - Actual `point.X`: `-1.5000000000000002` (`0xbff8000000000001`), difference = $-2.220446049250313 \times 10^{-16}$ (1 ULP).
+     - Because `point.X != -1.5` evaluates to `true`, the loop executes `continue`, leaving `matched = -1` and causing `Assert.True(matched >= 0)` at line 439 to fail.
+
+2. **`ProjectedRollingCellFailureRestoresTargetAndBothToolsAfterUnion`**:
+   - **Call Point**: `tests/KernelTests/RollingNetworkTests.cs:line 127` in `BodyBoolean2(target, 2, tools, &options, &tracking, &result)`.
+   - **First Divergence Location**: `src/ProjectGmKernel.Native/Runtime/KernelRuntime.RegularBooleanCuts.cs:line 172-175`.
+   - **Execution Context**:
+     - Stage: `SheetPartitionStage.BoundaryIntersections`
+     - Cutting pair: `faces = 22 / 7`
+     - Cutting edge: `curve = 208` (`CurveClass.ICurve`)
+   - **Mechanism**:
+     - `RegularBooleanCuts.cs:172` calls `TryStationaryNativePlaneEnd(edge, surface, originals, roots, nativeRoots, spatialErrors, out n, out endpoint)`.
+     - Inside `TryStationaryNativePlaneEnd` (`StationaryBoundaryEndpoint.cs:38`), `ExactPointOnPlaneLevel(p, cutting)` checks:
+       `IntervalVector.Dot(point - plane.Origin, plane.Axis).Value.Magnitude == 0`.
+     - The cutting plane face has `plane.Origin.X = -1.5` and `plane.Axis = (1, 0, 0)`.
+     - The vertex `point` has $X = -1.5000000000000002$.
+     - `Dot = -1.5000000000000002 - (-1.5) = -2.220446049250313e-16 != 0`, so `Magnitude == 0` evaluates to `false`.
+     - When `ExactPointOnPlaneLevel` fails, `TryStationaryNativePlaneEnd` returns `false` (`nativeProof = false`).
+     - `RegularBooleanCuts.cs:174` falls through to `IntersectRegularSurfaceCurve(surface, edge.Curve, edge.Start, edge.End, roots, out n)`, which fails with `AlgorithmStatus.NotConverged`.
+     - `IntersectionError(status)` maps `NotConverged` to error code `157` (`PK_ERROR_cant_do_intersect`), aborting `BodyBoolean2` before the callback at `BoundaryTraceStage.ProjectedCellReplacement` (expecting `PK_ERROR_memory_full` = 901) can be reached.
+
+3. **Origin of `-1.5000000000000002` (The 1-ULP Sine Residual at $\pi$)**:
+   - The ellipse spine and contact curves have plane normal $axis = (0, +q, +q)$ and major axis $refDir = (0, +q, -q)$.
+   - The semi-minor axis direction is $axis \times refDir = (-1, 0, 0)$ with radius $R_2 = 1.0$.
+   - Conic point evaluation in `CurveEvaluation.cs:57` and `SpineParameterMap.Series`:
+     $\mathbf{P}(u) = \mathbf{Center} + R_1 \cos(u) \mathbf{refDir} + R_2 \sin(u) (\mathbf{axis} \times \mathbf{refDir})$.
+   - The $X$ coordinate equation is:
+     $P_X(u) = Center_X + R_2 \sin(u) (-1) = -1.5 - 1.0 \times \sin(u)$.
+   - In mathematical theory, at $u = \pi$, $\sin(\pi) \equiv 0$, so $P_X(\pi) = -1.5$ exactly.
+   - In binary64 IEEE-754 arithmetic, $\pi$ is represented by `Math.PI` ($3.1415926535897931...$), and:
+     `Math.Sin(Math.PI) = 1.2246467991473532e-16`.
+   - Consequently:
+     $-1.5 - 1.2246467991473532 \times 10^{-16} = -1.5000000000000002$ (`0xbff8000000000001`).
+   - In baseline `90f4d78` (where $refDir$ pointed in the opposite direction), this endpoint was at parameter $u = 0$, where `Math.Sin(0.0) == 0.0` is exact, producing `-1.5` (`0xbff8000000000000`). Flipping $refDir$ moved the endpoint to $u = \pi$, exposing the floating-point sine evaluation residual.
+
+4. **`AssertSavedProbeOutside` (`HeterogeneousBands(reverse: true)`)**:
+   - Fixed probe row 289 is located at `(-1.499999667811987, -2.500000004201637, 4.50007614662344)`.
+   - The probe lies $\approx 10^{-8}$ from the blend boundary face and vertex.
+   - The 1-ULP coordinate shift alters the distance evaluation across the $10^{-8}$ enclosure boundary from $5702$ (`outside`) to $5703$ (`on`).
+
+### 4.5 Summary and Next Actions
+- **Primary Geometry Gates**: Confirmed PASS (lifecycle exit 0, 0 faults, mass accuracy $< 1e-7$, `PK_DEBUG_BODY_compare` clean).
+- **Regressions Isolated**: The 3 failing tests are confirmed to stem from the 1-ULP coordinate shift ($-1.5000000000000002$ vs $-1.5$) caused by floating-point $\sin(\pi) \neq 0$ when evaluating conics at $u = \pi$.
+- **General Parameter Mapping**: Confirmed separate contract defect at `KernelRuntime.FiniteIntersectionEvents.cs:234` ($t_{carrier} \neq u_{spine}$ in general, verified by $u=\pi$ counterexample), which must be addressed via exact parameter mapping with dedicated regression tests.
+- **Next Steps**:
+  1. Share the exact verified call trajectories and bit-exact trace evidence with GPT reviewer for alignment.
+  2. Implement canonical-to-carrier parameter mapping in `FiniteIntersectionEvents.cs` as an isolated change.
+  3. Address the conic evaluation stability / exact boundary alignment so that vertices on planar cuts retain exact plane levels without floating-point $\sin(\pi)$ drift.
