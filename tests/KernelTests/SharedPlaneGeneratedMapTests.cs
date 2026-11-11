@@ -9,6 +9,94 @@ namespace KernelTests;
 public class SharedPlaneGeneratedMapTests
 {
     [Fact]
+    public void PointJacobianColumnsAndNativePartialRetainTheCoefficientMeaning()
+    {
+        var program=PolynomialProgram();Assert.Equal(AlgorithmStatus.Success,SpineParameterMap.Prepare(program,0,0,out var cell));
+        double[] expected=[1,.25,.0625];
+        for(var column=0;column<3;column++)
+        {
+            var point=new IntervalVector(new(2,column==0?1:0),new(3,column==1?1:0),new(4,column==2?1:0));
+            Assert.Equal(AlgorithmStatus.Success,SpineParameterMap.Interval(cell,new(.25,0),point,out var result));
+            Assert.InRange(expected[column],result.Derivative.Lower,result.Derivative.Upper);
+        }
+        Assert.Equal(AlgorithmStatus.Success,SpineParameterMap.Interval(cell,new(.25,1),new IntervalVector(new KernelVector3{X=2,Y=3,Z=4}),out var partial));
+        Assert.InRange(3.8125,partial.Derivative.Lower,partial.Derivative.Upper);
+        Assert.Equal(AlgorithmStatus.Success,SpineParameterMap.Gradient(cell,new(.25,1),out var gradient));
+        Assert.InRange(1,gradient.Y.Derivative.Lower,gradient.Y.Derivative.Upper);Assert.InRange(.5,gradient.Z.Derivative.Lower,gradient.Z.Derivative.Upper);
+    }
+
+    [Fact]
+    public void NonfiniteActiveDualsAndUnknownKindsReject()
+    {
+        var program=PolynomialProgram();Assert.Equal(AlgorithmStatus.Success,SpineParameterMap.Prepare(program,0,0,out var cell));
+        Assert.NotEqual(AlgorithmStatus.Success,SpineParameterMap.Interval(cell,new(.25,1),new IntervalVector(new(double.NaN,0),new(0,0),new(0,0)),out _));
+        Assert.NotEqual(AlgorithmStatus.Success,SpineParameterMap.Interval(cell,new(.25,1),new IntervalVector(new(2,double.PositiveInfinity),new(3,0),new(4,0)),out _));
+        Assert.NotEqual(AlgorithmStatus.Success,SpineParameterMap.Interval(cell,new(.25,double.PositiveInfinity),new IntervalVector(new KernelVector3{X=2,Y=3,Z=4}),out _));
+        var definitions=program.Spines.ToArray();definitions[0].MapKind=(SpineMapKind)255;
+        Assert.Equal(AlgorithmStatus.Unsupported,SpineParameterMap.Prepare(program.WithSpines(definitions),0,0,out _));
+    }
+
+    [Fact]
+    public void CombinedResidualRetainsAllPointAndNativeParameterDerivatives()
+    {
+        var program=PolynomialProgram();Assert.Equal(AlgorithmStatus.Success,SpineParameterMap.Prepare(program,0,0,out var cell));
+        var point=new IntervalVector(new(.265625,3),new(.125,-2),new(-.25,4));
+        Assert.Equal(AlgorithmStatus.Success,SpineParameterMap.Interval(cell,new(.25,5),point,out var result));
+        // N=(1,T,T²), d=T+T³. At T=1/4 the exact rational
+        // residual is1/64 and its complete chain derivative is-51/16.
+        Assert.InRange(.015625,result.Value.Lower,result.Value.Upper);Assert.InRange(-3.1875,result.Derivative.Lower,result.Derivative.Upper);
+        var t=new TaylorJet(.25,1);t[1]=5;var x=new TaylorJet(.265625,1);x[1]=3;var y=new TaylorJet(.125,1);y[1]=-2;var z=new TaylorJet(-.25,1);z[1]=4;
+        Assert.Equal(AlgorithmStatus.Success,SpineParameterMap.Series(cell,t,new(x,y,z),out var series));
+        Assert.Equal(.015625,series[0]);Assert.Equal(-3.1875,series[1]);
+    }
+
+    [Theory]
+    [InlineData(0,2,9)]
+    [InlineData(1,7,33)]
+    public void ExactEndpointResidualIncludesTheSharedNodeChainRule(double parameter,double value,double derivative)
+    {
+        var program=PolynomialProgram();Assert.Equal(AlgorithmStatus.Success,SpineParameterMap.Prepare(program,0,0,out var cell));
+        var point=new IntervalVector(new(2,-1),new(3,2),new(4,-3));
+        Assert.Equal(AlgorithmStatus.Success,SpineParameterMap.Interval(cell,new(parameter,5),point,out var result));
+        Assert.InRange(value,result.Value.Lower,result.Value.Upper);Assert.InRange(derivative,result.Derivative.Lower,result.Derivative.Upper);
+    }
+
+    [Fact]
+    public void CombinedResidualEnclosesKnownExtremaOverANondegenerateFiniteBox()
+    {
+        var program=PolynomialProgram();Assert.Equal(AlgorithmStatus.Success,SpineParameterMap.Prepare(program,0,0,out var cell));
+        var point=new IntervalVector(new(new(1,2),-1),new(new(2,3),2),new(new(3,4),-3));
+        Assert.Equal(AlgorithmStatus.Success,SpineParameterMap.Interval(cell,new(new(0,.5),5),point,out var result));
+        // g=X+(Y-1)T+ZT²-T³ is increasing in X,Y,Z,T on this box.
+        // Its total derivative is5Y-6+(10Z+2)T-18T², also increasing
+        // in Y,Z,T here. These rational extrema are not sampled estimates.
+        Assert.InRange(1,result.Value.Lower,result.Value.Upper);Assert.InRange(3.875,result.Value.Lower,result.Value.Upper);
+        Assert.InRange(4,result.Derivative.Lower,result.Derivative.Upper);Assert.InRange(25.5,result.Derivative.Lower,result.Derivative.Upper);
+    }
+
+    [Fact]
+    public void NonunitNativeSpanEnclosesTheSamePolynomial()
+    {
+        var program=PolynomialProgram();var nodes=program.GeneratedNodes.ToArray();var charts=program.Charts.ToArray();
+        nodes[0].Parameter=.25;nodes[0].Normal=new(){X=1,Y=.25,Z=.0625};nodes[0].NormalDerivative=new(){Y=1,Z=.5};
+        nodes[0].Distance=.265625;nodes[0].DistanceDerivative=1.1875;charts[0].Parameter=.25;
+        var shifted=new NestedBlendProgram(program.Surfaces,program.Spines,charts,generatedNodes:nodes);
+        Assert.Equal(AlgorithmStatus.Success,SpineParameterMap.Prepare(shifted,0,0,out var cell));
+        Assert.Equal(AlgorithmStatus.Success,SpineParameterMap.Interval(cell,new(.5,1),new IntervalVector(new KernelVector3{X=.625}),out var result));
+        Assert.InRange(0,result.Value.Lower,result.Value.Upper);Assert.InRange(-1.75,result.Derivative.Lower,result.Derivative.Upper);
+    }
+
+    [Fact]
+    public void WrongPositionAndAmbiguousFiniteEndpointsDoNotAcquireTheInteriorRoot()
+    {
+        var program=Program();Assert.Equal(AlgorithmStatus.Success,SpineParameterMap.Prepare(program,0,0,out var cell));
+        Assert.Equal(AlgorithmStatus.Success,GeneratedPlaneParameterMap.Inverse(cell,new IntervalVector(new KernelVector3{X=.365625}),0,1,out var wrong));
+        Assert.False(wrong.Lower<=.25&&.25<=wrong.Upper);
+        Assert.NotEqual(AlgorithmStatus.Success,GeneratedPlaneParameterMap.Inverse(cell,new IntervalVector(new KernelVector3()),0,1,out _));
+        Assert.NotEqual(AlgorithmStatus.Success,GeneratedPlaneParameterMap.Inverse(cell,new IntervalVector(new KernelVector3{X=2}),0,1,out _));
+    }
+
+    [Fact]
     public void FixedPositionInverseIgnoresCarriedSourceDerivatives()
     {
         var program=Program();Assert.Equal(AlgorithmStatus.Success,SpineParameterMap.Prepare(program,0,0,out var cell));
@@ -95,6 +183,13 @@ public class SharedPlaneGeneratedMapTests
         var program=Program();var curve=123;var surface=123;
         Assert.Equal(ParasolidConstants.PK_ERROR_not_implemented,KernelRuntime.BindNestedBlendSpine(1,2,program,0,&curve));Assert.Equal(0,curve);
         Assert.Equal(ParasolidConstants.PK_ERROR_not_implemented,KernelRuntime.BindNestedBlend(1,2,3,program,0,&surface));Assert.Equal(0,surface);
+    }
+
+    private static NestedBlendProgram PolynomialProgram()
+    {
+        var program=Program();var nodes=program.GeneratedNodes.ToArray();
+        for(var i=0;i<nodes.Length;i++){var t=nodes[i].Parameter;nodes[i].Normal.Z=t*t;nodes[i].NormalDerivative.Z=2*t;}
+        return new(program.Surfaces,program.Spines,program.Charts,generatedNodes:nodes);
     }
 
     private static NestedBlendProgram Program()

@@ -48,7 +48,7 @@ internal static class SpineParameterMap
     {
         if(cell.Spine.MapKind==SpineMapKind.OriginalChart)return Interval(cell.Spine,cell.Chart,t,point,out value);
         value=default;if(cell.Spine.MapKind!=SpineMapKind.SharedPlaneGenerated)return AlgorithmStatus.Unsupported;
-        GeneratedPlaneParameterMap.Interval(cell,t,out var normal,out var distance,out _,out _);value=IntervalVector.Dot(normal,point)-distance;
+        value=GeneratedPlaneParameterMap.Residual(cell,t,point);
         return value.Finite?AlgorithmStatus.Success:AlgorithmStatus.NotConverged;
     }
     internal static AlgorithmStatus Gradient(in SpineParameterCell cell,IntervalDual t,out IntervalVector gradient)

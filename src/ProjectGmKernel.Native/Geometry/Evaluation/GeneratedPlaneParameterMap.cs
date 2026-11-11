@@ -58,6 +58,28 @@ internal static class GeneratedPlaneParameterMap
         }
     }
 
+    // Linearity of the common Hermite basis permits combining N·X-d at the
+    // nodes before evaluation. Keep point dual derivatives for the joint
+    // Jacobian; only fixed-position inverse callers strip those derivatives.
+    internal static IntervalDual Residual(in SpineParameterCell cell,IntervalDual t,in IntervalVector point)
+    {
+        var a=cell.First;var b=cell.Last;
+        if(t.Value.Lower==t.Value.Upper&&(t.Value.Lower==a.Parameter||t.Value.Lower==b.Parameter))
+        {
+            // The shared record supplies both value and the T chain-rule
+            // term. Returning a constant residual here would lose g_T.
+            Interval(cell,t,out var normal,out var distance,out _,out _);
+            return IntervalVector.Dot(normal,point)-distance;
+        }
+        var h=new IntervalNumber(b.Parameter)-a.Parameter;var x=(t-a.Parameter)/h;
+        var f0=IntervalVector.Dot(new IntervalVector(a.Normal),point)-a.Distance;
+        var f1=IntervalVector.Dot(new IntervalVector(b.Normal),point)-b.Distance;
+        var p0=h*(IntervalVector.Dot(new IntervalVector(a.NormalDerivative),point)-a.DistanceDerivative);
+        var p1=h*(IntervalVector.Dot(new IntervalVector(b.NormalDerivative),point)-b.DistanceDerivative);
+        var delta=f1-f0;
+        return f0+(p0+(3*delta-2*p0-p1+(-2*delta+p0+p1)*x)*x)*x;
+    }
+
     // This isolates the same polynomial g(X,T), not the original affine map.
     // Strict endpoint signs and a nonzero derivative prove interior ownership
     // for every point in the supplied box. Ambiguous shared endpoints reject.
@@ -69,20 +91,19 @@ internal static class GeneratedPlaneParameterMap
         var position=new IntervalVector(point.X.Value,point.Y.Value,point.Z.Value);
         if(first<cell.First.Parameter||last>cell.Last.Parameter||!(first<last)||!position.Finite)return AlgorithmStatus.InvalidInput;
         var domain=new IntervalNumber(first,last);
-        Interval(cell,new(domain,1),out var n,out var d,out _,out _);
-        var derivative=(IntervalVector.Dot(n,position)-d).Derivative;
+        var derivative=Residual(cell,new(domain,1),position).Derivative;
         if(!derivative.Finite||derivative.ContainsZero)return AlgorithmStatus.NotConverged;
-        Interval(cell,new(first,0),out n,out d,out _,out _);var left=(IntervalVector.Dot(n,position)-d).Value;
-        Interval(cell,new(last,0),out n,out d,out _,out _);var right=(IntervalVector.Dot(n,position)-d).Value;
+        var left=Residual(cell,new(first,0),position).Value;
+        var right=Residual(cell,new(last,0),position).Value;
         if(!(left.Lower>0&&right.Upper<0||left.Upper<0&&right.Lower>0))return AlgorithmStatus.NotConverged;
         for(var iteration=0;iteration<48;iteration++)
         {
-            var middle=domain.Midpoint;Interval(cell,new(middle,0),out n,out d,out _,out _);
-            var image=new IntervalNumber(middle)-(IntervalVector.Dot(n,position)-d).Value/derivative;
+            var middle=domain.Midpoint;
+            var image=new IntervalNumber(middle)-Residual(cell,new(middle,0),position).Value/derivative;
             var lo=Math.Max(domain.Lower,image.Lower);var hi=Math.Min(domain.Upper,image.Upper);
             if(lo>hi)return AlgorithmStatus.NotConverged;
             if(lo==domain.Lower&&hi==domain.Upper)break;
-            domain=new(lo,hi);Interval(cell,new(domain,1),out n,out d,out _,out _);derivative=(IntervalVector.Dot(n,position)-d).Derivative;
+            domain=new(lo,hi);derivative=Residual(cell,new(domain,1),position).Derivative;
             if(!derivative.Finite||derivative.ContainsZero)return AlgorithmStatus.NotConverged;
         }
         root=domain;return AlgorithmStatus.Success;
