@@ -128,8 +128,36 @@ Opus's test runner was prematurely terminated after test 14, so test 15 (`Hetero
    - **Location**: `RollingNetworkTests.cs:line 127` in `BodyBoolean2`
    - **Details**: The test injects memory failure (`InjectAllocationFailure(0)`) at callback stage `ProjectedCellReplacement` to verify rollback restoration to code `PK_ERROR_memory_full` (901). Under the candidate spine frame, `BodyBoolean2` aborts earlier during boundary plane intersection with `PK_ERROR_cant_do_intersect` (157), so the injection point is never reached.
 
-### 4.4 Conclusion
-These 3 failures are **not** merely classification diagnostics:
-- Row 289 probe is an auxiliary boundary classification issue.
-- However, `VerifyStationaryShortEnd` and API 157 in `ProjectedRollingCellFailure` are genuine functional regressions in downstream Boolean / stationary endpoint consumers caused by changing the spine frame signs in `AnalyticRollingCandidate.cs`.
-- Therefore, candidate `9b2f4c6` is **not qualified** for merge or deployment. The spine-frame canonicalization successfully fixes primary lifecycle gates and transverse cut mass, but breaks downstream rolling contracts that depend on the original frame alignment.
+### 4.4 Unified Root Cause Discovery: The 1-ULP Frame Basis Inversion
+
+Detailed bit-level comparison across `def-native.dump`, `def-base-self.dump`, and `def-r3-self.dump` reveals the exact mechanism linking all 3 failures:
+
+1. **Native Parasolid Frame vs Baseline GM Frame**:
+   - Parasolid native blend spine normal is $(0, +q, +q)$ and major axis is $(0, +q, -q)$.
+   - `r3b-support-axis.patch` flipped GM's spine frame from $(0, -q, -q)$ to $(0, +q, +q)$ to match Parasolid native.
+   - This alignment is why standard and transverse lifecycle gates pass with zero faults and 1e-8 mass accuracy.
+
+2. **Downstream Basis Invariant Violation**:
+   - The rest of GM's `RollingArrangement` was implemented under the invariant that the blend's spine curve shares the exact frame basis $(axis, refDir)$ of the input edge's carrier curve (`band.Source`).
+   - In `KernelRuntime.FiniteIntersectionEvents.cs` (`ReadRollingFiniteEvents` line 234):
+     `LiftPeriodicEdgeParameter(edge.Curve, edge.Start, edge.End, ref parameter);`
+     Here, `edge.Curve` is the carrier curve of `band.Source`, but `parameter` (`band.First = lower`) is in the coordinate frame of the new `spine`. When `spine`'s basis signs are inverted, evaluating `edge.Curve` at `spine`'s parameter shifts the parameter by $\pi$ or flips direction.
+   - `FiniteRollingEndpointRoot` lines 365–367 checks `Math.Abs(parameter - first) <= delta` to match the original edge's vertex. Because of the basis mismatch, `vertex` fails to match (`vertex = -1`), so the exact original vertex is not retained.
+
+3. **Bit-Level Shift (1 ULP)**:
+   - In `def-base-self` (pre-patch): vertex $X$ was exact `-1.5` (`0xbff8000000000000`).
+   - In `def-r3-self` (candidate): vertex $X$ became `-1.5000000000000002` (`0xbff8000000000001`), exactly 1 ULP off ($2.22 \times 10^{-16}$).
+   - In `KernelTests.RollingNetworkTests.cs:line 435` (`VerifyStationaryShortEnd`):
+     `if (point.X != -1.5 || point.Y != -2 || point.Z != 5) continue;`
+     Fails because `-1.5000000000000002 != -1.5` is true for every vertex.
+   - In `KernelRuntime.StationaryBoundaryEndpoint.cs:line 77`:
+     `ExactPointOnPlaneLevel` requires `(point - plane.Origin).Dot(plane.Axis).Magnitude == 0`.
+     Because of the 1-ULP shift, `Magnitude == 2.22e-16 != 0`, causing `ExactPointOnPlaneLevel` to return false.
+   - When `ExactPointOnPlaneLevel` fails, `TryStationaryNativePlaneEnd` fails and returns `PK_ERROR_cant_do_intersect` (157).
+   - In `ProjectedRollingCellFailureRestoresTargetAndBothToolsAfterUnion`, `BodyBoolean2` hits this plane cut and fails early with 157 before reaching the injected allocation failure callback (expecting 901).
+   - In row 289 probe, the 1-ULP shift pushes the evaluated distance from $1e-8 + 3.8e-16$ to $1e-8 - 5.4e-14$, crossing the $1e-8$ boundary from outside (5702) to on (5703).
+
+### 4.5 Conclusion and Recommendation
+All three regressions originate from a single root cause: **flipping the spine frame signs in `AnalyticRollingCandidate` without updating the downstream parameter translation in `ReadRollingFiniteEvents` and `StationaryBoundaryEndpoint`**.
+- Candidate `9b2f4c6` is **not qualified** for merge or deployment.
+- Primary geometry and lifecycle mass are solved by the canonical frame, but full qualification requires parameter mapping between the canonical spine frame and the input source edge carrier in downstream consumers.
