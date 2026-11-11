@@ -9,6 +9,27 @@ namespace KernelTests;
 public class SharedPlaneGeneratedMapTests
 {
     [Fact]
+    public void FixedPositionInverseIgnoresCarriedSourceDerivatives()
+    {
+        var program=Program();Assert.Equal(AlgorithmStatus.Success,SpineParameterMap.Prepare(program,0,0,out var cell));
+        var position=new IntervalVector(new KernelVector3{X=.265625});
+        Assert.Equal(AlgorithmStatus.Success,GeneratedPlaneParameterMap.Inverse(cell,position,0,1,out var baseline));
+        var source=new IntervalVector(new IntervalDual(.265625,1e100),new IntervalDual(0,-1e100),new IntervalDual(0,1e100));
+        Assert.Equal(AlgorithmStatus.Success,GeneratedPlaneParameterMap.Inverse(cell,source,0,1,out var carried));
+        Assert.InRange(.25,carried.Lower,carried.Upper);Assert.Equal(baseline.Lower,carried.Lower);Assert.Equal(baseline.Upper,carried.Upper);
+    }
+
+    [Fact]
+    public void MalformedChartRangesRejectBeforeIndexing()
+    {
+        var program=Program();var definitions=program.Spines.ToArray();
+        definitions[0].ChartOffset=-1;Assert.Equal(AlgorithmStatus.InvalidInput,SpineParameterMap.Prepare(program.WithSpines(definitions),0,0,out _));
+        definitions[0].ChartOffset=int.MaxValue;Assert.Equal(AlgorithmStatus.InvalidInput,SpineParameterMap.Prepare(program.WithSpines(definitions),0,0,out _));
+        definitions[0].ChartOffset=0;definitions[0].ChartCount=int.MaxValue;Assert.Equal(AlgorithmStatus.InvalidInput,SpineParameterMap.Prepare(program.WithSpines(definitions),0,0,out _));
+        definitions[0].ChartCount=-1;Assert.Equal(AlgorithmStatus.InvalidInput,SpineParameterMap.Prepare(program.WithSpines(definitions),0,0,out _));
+    }
+
+    [Fact]
     public void ScalarSeriesIntervalAndFiniteInverseUseTheSameMovingPlane()
     {
         var program=Program();Assert.Equal(AlgorithmStatus.Success,SpineParameterMap.Prepare(program,0,0,out var cell));

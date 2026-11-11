@@ -64,22 +64,25 @@ internal static class GeneratedPlaneParameterMap
     internal static AlgorithmStatus Inverse(in SpineParameterCell cell,in IntervalVector point,double first,double last,out IntervalNumber root)
     {
         root=default;
-        if(first<cell.First.Parameter||last>cell.Last.Parameter||!(first<last)||!point.Finite)return AlgorithmStatus.InvalidInput;
+        // Source derivatives describe a different parameter. Inversion fixes
+        // XYZ and differentiates only the target native T.
+        var position=new IntervalVector(point.X.Value,point.Y.Value,point.Z.Value);
+        if(first<cell.First.Parameter||last>cell.Last.Parameter||!(first<last)||!position.Finite)return AlgorithmStatus.InvalidInput;
         var domain=new IntervalNumber(first,last);
         Interval(cell,new(domain,1),out var n,out var d,out _,out _);
-        var derivative=(IntervalVector.Dot(n,point)-d).Derivative;
+        var derivative=(IntervalVector.Dot(n,position)-d).Derivative;
         if(!derivative.Finite||derivative.ContainsZero)return AlgorithmStatus.NotConverged;
-        Interval(cell,new(first,0),out n,out d,out _,out _);var left=(IntervalVector.Dot(n,point)-d).Value;
-        Interval(cell,new(last,0),out n,out d,out _,out _);var right=(IntervalVector.Dot(n,point)-d).Value;
+        Interval(cell,new(first,0),out n,out d,out _,out _);var left=(IntervalVector.Dot(n,position)-d).Value;
+        Interval(cell,new(last,0),out n,out d,out _,out _);var right=(IntervalVector.Dot(n,position)-d).Value;
         if(!(left.Lower>0&&right.Upper<0||left.Upper<0&&right.Lower>0))return AlgorithmStatus.NotConverged;
         for(var iteration=0;iteration<48;iteration++)
         {
             var middle=domain.Midpoint;Interval(cell,new(middle,0),out n,out d,out _,out _);
-            var image=new IntervalNumber(middle)-(IntervalVector.Dot(n,point)-d).Value/derivative;
+            var image=new IntervalNumber(middle)-(IntervalVector.Dot(n,position)-d).Value/derivative;
             var lo=Math.Max(domain.Lower,image.Lower);var hi=Math.Min(domain.Upper,image.Upper);
             if(lo>hi)return AlgorithmStatus.NotConverged;
             if(lo==domain.Lower&&hi==domain.Upper)break;
-            domain=new(lo,hi);Interval(cell,new(domain,1),out n,out d,out _,out _);derivative=(IntervalVector.Dot(n,point)-d).Derivative;
+            domain=new(lo,hi);Interval(cell,new(domain,1),out n,out d,out _,out _);derivative=(IntervalVector.Dot(n,position)-d).Derivative;
             if(!derivative.Finite||derivative.ContainsZero)return AlgorithmStatus.NotConverged;
         }
         root=domain;return AlgorithmStatus.Success;

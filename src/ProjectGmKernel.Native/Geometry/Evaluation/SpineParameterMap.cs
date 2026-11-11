@@ -13,7 +13,9 @@ internal static class SpineParameterMap
     internal static AlgorithmStatus Prepare(in NestedBlendProgram program,BlendSpineIndex index,BufferOffset segment,out SpineParameterCell cell)
     {
         cell=default;if(index<0||index>=program.Spines.Length)return AlgorithmStatus.InvalidInput;
-        var spine=program.Spines[index];if(segment<0||segment>=spine.ChartCount-1)return AlgorithmStatus.InvalidInput;
+        var spine=program.Spines[index];
+        if(spine.ChartOffset<0||spine.ChartOffset>program.Charts.Length||spine.ChartCount<2
+            ||spine.ChartCount>program.Charts.Length-spine.ChartOffset||segment<0||segment>=spine.ChartCount-1)return AlgorithmStatus.InvalidInput;
         var offset=spine.ChartOffset+segment;var chart=program.Charts[offset];
         if(spine.MapKind==SpineMapKind.OriginalChart){cell=new(spine,chart);return AlgorithmStatus.Success;}
         if(spine.MapKind!=SpineMapKind.SharedPlaneGenerated||Explicit(spine)||offset+1>=program.GeneratedNodes.Length)return AlgorithmStatus.Unsupported;
