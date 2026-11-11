@@ -124,3 +124,40 @@ global interval/tolerance, scalar quadrant snap, arbitrary K insertion, missing
 edge exemption or removal of a positive finite interval would not establish
 either contract. The first source-root repair remains accepted within its
 independent scope, and the Boolean remains explicitly incomplete.
+
+## Exact shared-knot transition diagnostic
+
+The replay additionally supports `--transition-cell=37`. It selects each of
+the two existing cells in a copied spine definition, without changing its
+stored anchors, gauges, support equations or branch witnesses, and bounds the
+seven-coordinate joint root at K separately. Both contractions succeed, but
+their X enclosures are disjoint:
+
+| Cell | Certified X at its native endpoint K |
+| --- | --- |
+| 37 | `[-1.4999999999998739,-1.4999999999998677]` |
+| 38 | `[-1.5000000000001439,-1.5000000000001377]` |
+
+The centre-X and rolling-U enclosures are also disjoint. This is a negative
+transition result, not merely a failure to contract. Requiring P as the
+`BoundSharedSpineWitness` witness still returns Success on each side because
+that requirement is tested against the initial uniqueness box. The entire P
+position enclosure projects strictly away from K in each actual native gauge.
+Initial-box containment alone therefore cannot prove the missing target-gauge
+premise or identify these two endpoint roots.
+
+Repeating the identical cell equation is a minimal positive control. Add
+`--transition-self-control` to check identical returned enclosures; that mode
+does not certify a whole atlas. The negative transition run exits 1 and this
+positive control exits 0, with logs
+`temp_docs/contract-sol/transition-37-38-red.log` and
+`temp_docs/contract-sol/transition-self-control.log`. Neither performs a new
+Boolean or changes published production geometry.
+
+The authorized next scope is producer A: one bounded preparation of a new,
+unpublished closed plane/explicit-rolling carrier, followed by all finite-cell,
+adjacent and cyclic transition checks. Existing imported and published CHART
+gauges remain immutable. If the candidate cannot prove complete coverage, its
+result is CoverageUnproven; a successful projection at P alone does not qualify
+it for publication. No seam-correspondence fallback is authorized in this
+increment.
