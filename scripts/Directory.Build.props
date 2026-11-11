@@ -1,4 +1,7 @@
 <Project>
+  <ItemGroup Condition="'$(UseGeneratedPlaneNodeUseProof)' == 'true'">
+    <Compile Include="$(MSBuildThisFileDirectory)GeneratedPlaneNodeUseProof.cs" Link="GeneratedPlaneNodeUseProof.cs" />
+  </ItemGroup>
   <ItemGroup Condition="'$(UseGeneratedPlaneOwnerProof)' == 'true'">
     <Compile Include="$(MSBuildThisFileDirectory)GeneratedPlaneOwnerProof.cs" Link="GeneratedPlaneOwnerProof.cs" />
   </ItemGroup>
