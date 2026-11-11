@@ -1,0 +1,9 @@
+# Orca repo-defined setup hooks for project_gm_kernel.
+# Generic and public: contains no private content and no credentials.
+# The setup hook prepares/verifies the private Parasolid schema + runtime for
+# each new worktree (see docs/gm-private-env-setup.md). wait-for-setup gates
+# agent readiness on the hook result so agents do not run heavy tests against
+# an environment that failed preparation.
+scripts:
+  setup: sh scripts/gm-private-env-setup.sh
+setupAgentStartupPolicy: wait-for-setup
