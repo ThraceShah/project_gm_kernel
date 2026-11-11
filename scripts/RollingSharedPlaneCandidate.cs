@@ -11,7 +11,9 @@ using ProjectGmKernel.Native.Computation.Numerics;
 using ProjectGmKernel.Native.Geometry.Evaluation;
 using ProjectGmKernel.Native.Runtime;
 
-if(args.Length!=4)throw new ArgumentException("Original P, S, provenance JSON, new v2 candidate output (project-relative)");
+if(args.Length==3&&args[0] is "--replay" or "--inspect")
+{Replay(args[1],args[2],args[0]=="--inspect");return;}
+if(args.Length!=4)throw new ArgumentException("Original P, S, provenance JSON, new v2 output; or --inspect/--replay frozen-v2 expected-sha256");
 var p=Load(args[0]);var s=Load(args[1]);
 if(p.ProgramHash!=s.ProgramHash||p.Spine!=s.Spine||p.First!=s.First||p.Last!=s.Last)throw new Exception("P/S frozen program mismatch");
 var provenance=File.ReadAllBytes(PathFromRoot(args[2]));using var identity=JsonDocument.Parse(provenance);
@@ -68,13 +70,22 @@ using(var file=new FileStream(output,FileMode.CreateNew))using(var writer=new Bi
 using(var file=File.OpenRead(output))Console.WriteLine($"FROZEN path={args[3]} sha256={Convert.ToHexStringLower(SHA256.HashData(file))} kind=SharedPlaneGenerated nodes={count} cells={cells} attempts=1 published=False preparation_bound_calls={budget.Count}");
 Console.WriteLine($"IDENTITY provenance_sha256={Convert.ToHexStringLower(SHA256.HashData(provenance))} source_program_sha256={p.ProgramHash} candidate_generation={identity.RootElement.GetProperty("candidateGeneration").GetInt32()} support0={identity.RootElement.GetProperty("support0Tag").GetInt32()}/{identity.RootElement.GetProperty("support0Generation").GetInt32()} support1={identity.RootElement.GetProperty("support1Tag").GetInt32()}/{identity.RootElement.GetProperty("support1Generation").GetInt32()}");
 Console.WriteLine($"CHILD finite=[{childCharts[0].Parameter:R},{childCharts[^1].Parameter:R}] limits={child.StartType}/{child.EndType} periodic=False; no parameter lift");
+Qualify(program,p.Spine,budget);Environment.ExitCode=1;
+
+static void Qualify(in NestedBlendProgram program,BufferOffset spine,ProofBudget budget)
+{
+var definition=program.Spines[spine];var original=program.Charts.Slice(definition.ChartOffset,definition.ChartCount);var cells=original.Length-1;
+var firstSupport=program.Surfaces[definition.First];var secondSupport=program.Surfaces[definition.Second];var rolling=firstSupport.IsBlend?firstSupport:secondSupport;
+var child=program.Spines[rolling.Spine];var childCharts=program.Charts.Slice(child.ChartOffset,child.ChartCount);var nodes=program.GeneratedNodes;
+Span<IntervalNumber> bounds=stackalloc IntervalNumber[9],state=stackalloc IntervalNumber[7];
 var roots=new IntervalNumber[cells*7];var summaries=new CellSummary[cells];for(var i=0;i<cells;i++)summaries[i]=new();
+var transitionStates=new string[cells];var cellStates=new string[cells];var footStates=new string[cells];
 var transitions=0;var finite=0;var globalFeet=0;
 try
 {
     for(BufferOffset i=0;i<cells;i++)
     {
-        var status=Bound(program,p.Spine,i,original[i].Parameter,original[i].Parameter,bounds,roots.AsSpan(7*i,7),default,budget);
+        var status=Bound(program,spine,i,original[i].Parameter,original[i].Parameter,bounds,roots.AsSpan(7*i,7),default,budget);
         if(status!=AlgorithmStatus.Success)throw new Unproven($"node={i} canonical root status={status}");
     }
     for(BufferOffset i=0;i<cells;i++)
@@ -82,43 +93,73 @@ try
         var next=(i+1)%cells;var a=nodes[definition.ChartOffset+i+1];var b=nodes[definition.ChartOffset+next];
         if(a.Key!=b.Key||!Same(a.Normal,b.Normal)||a.Distance!=b.Distance||!Same(a.NormalDerivative,b.NormalDerivative)||a.DistanceDerivative!=b.DistanceDerivative)
             throw new Unproven($"transition={i}/{next} shared coefficient identity");
-        var status=Bound(program,p.Spine,i,original[i+1].Parameter,original[i+1].Parameter,bounds,state,roots.AsSpan(7*next,7),budget);
+        var status=Bound(program,spine,i,original[i+1].Parameter,original[i+1].Parameter,bounds,state,roots.AsSpan(7*next,7),budget);transitionStates[i]=status.ToString();
         Console.WriteLine($"TRANSITION cell={i}/{next} cyclic={next==0} shared_key={a.Key} identical_g_and_gT=True root_in_target_uniqueness_box={status} child_lift=False");
         if(status!=AlgorithmStatus.Success)throw new Unproven($"transition={i}/{next} shared root status={status}");transitions++;
     }
     for(BufferOffset i=0;i<cells;i++)
     {
         var next=(i+1)%cells;
-        Cover(program,p.Spine,i,original[i].Parameter,original[i+1].Parameter,roots.AsSpan(7*i,7),roots.AsSpan(7*next,7),0,summaries[i],
+        cellStates[i]="PartialOrUnproven";
+        Cover(program,spine,i,original[i].Parameter,original[i+1].Parameter,roots.AsSpan(7*i,7),roots.AsSpan(7*next,7),0,summaries[i],
             childCharts[0].Parameter,childCharts[^1].Parameter,budget);
+        cellStates[i]="Success";footStates[i]="Unproven";budget.Context=$"cell={i} finite-foot";
         finite++;Console.WriteLine($"FINITE_CELL cell={i} interval=[{original[i].Parameter:R},{original[i+1].Parameter:R}] whole_cell=Success connected_endpoint_roots=True leaves={summaries[i].Leaves} calls={budget.Count}");
-        ProveUniqueFoot(child.Curve,summaries[i].State,childCharts[0].Parameter,childCharts[^1].Parameter,budget);globalFeet++;
+        ProveUniqueFoot(child.Curve,summaries[i].State,childCharts[0].Parameter,childCharts[^1].Parameter,budget);globalFeet++;footStates[i]="Success";
         Console.WriteLine($"FOOT cell={i} whole_cell=UniqueFiniteFoot finite_child=True calls={budget.Count}");
     }
     Console.WriteLine($"CORE_COVERAGE finite={finite}/{cells} transitions={transitions}/{cells} unique_finite_foot={globalFeet}/{cells} calls={budget.Count}/{ProofBudget.Limit}; P/S and further identity/owner controls remain required");
     Console.WriteLine("QUALIFICATION CoverageUnproven consumer_inverse_not_integrated=True published=False Boolean_not_run=True");
 }
 catch(Unproven e){Console.WriteLine($"STOP CoverageUnproven reason={e.Message} finite={finite}/{cells} transitions={transitions}/{cells} unique_finite_foot={globalFeet}/{cells} calls={budget.Count}/{ProofBudget.Limit} published=False Boolean_not_run=True");}
-Environment.ExitCode=1;
+for(var i=0;i<cells;i++)Console.WriteLine($"CELL_STATUS cell={i} transition={transitionStates[i]??"NotRun"} finite={cellStates[i]??"NotRun"} finite_foot={footStates[i]??"NotRun"} leaves={summaries[i].Leaves}");
+}
+
+static void Replay(string path,string expectedHash,bool inspect)
+{
+    using var file=File.OpenRead(PathFromRoot(path));using var reader=new BinaryReader(file);
+    var hash=Convert.ToHexStringLower(SHA256.HashData(file));file.Position=0;
+    if(!hash.Equals(expectedHash,StringComparison.OrdinalIgnoreCase))throw new InvalidDataException("frozen payload hash mismatch");
+    if(FiniteProjectionSnapshot.ReadVersion(reader))throw new InvalidDataException("replay requires generated v2");
+    var spine=reader.ReadInt32();var first=reader.ReadDouble();var last=reader.ReadDouble();FiniteProjectionSnapshot.Read<IntervalNumber>(reader);
+    var surfaces=FiniteProjectionSnapshot.Read<BlendSurfaceInstruction>(reader);var spines=FiniteProjectionSnapshot.ReadSpines(reader,false);
+    var charts=FiniteProjectionSnapshot.Read<BlendChartInstruction>(reader);var scalars=FiniteProjectionSnapshot.Read<double>(reader);var nodes=FiniteProjectionSnapshot.Read<SharedPlaneNode>(reader);
+    if(reader.ReadString()!="GM unpublished candidate provenance v1")throw new InvalidDataException("provenance version");
+    var length=reader.ReadInt32();if(length<0||length>file.Length-file.Position)throw new InvalidDataException("provenance length");var provenance=reader.ReadBytes(length);
+    if(file.Position!=file.Length)throw new InvalidDataException("trailing payload bytes");
+    var program=new NestedBlendProgram(surfaces,spines,charts,scalars,generatedNodes:nodes);var definition=spines[spine];
+    if(definition.MapKind!=SpineMapKind.SharedPlaneGenerated||first!=charts[definition.ChartOffset].Parameter||last!=charts[definition.ChartOffset+definition.ChartCount-1].Parameter)
+        throw new InvalidDataException("generated kind or finite range");
+    for(var cell=0;cell<definition.ChartCount-1;cell++)if(SpineParameterMap.Prepare(program,spine,cell,out _)!=AlgorithmStatus.Success)throw new InvalidDataException("prepared payload");
+    using var identity=JsonDocument.Parse(provenance);
+    Console.WriteLine($"REPLAY_INPUT sha256={hash} expected_match=True kind={definition.MapKind} nodes={definition.ChartCount} candidate_preparation=False finite=[{first:R},{last:R}] candidate_generation={identity.RootElement.GetProperty("candidateGeneration").GetInt32()} provenance_sha256={Convert.ToHexStringLower(SHA256.HashData(provenance))}");
+    if(inspect){Console.WriteLine("INSPECT_ONLY joint_bound_queries=0 proof_queries=0 candidate_bytes_unchanged=True");return;}
+    Console.WriteLine("REPLAY_BUDGET max_queries=1024 max_depth=8 preparation_queries_not_repeated=78; original pass had946 proof queries plus78 preparation");
+    Qualify(program,spine,new ProofBudget());Environment.ExitCode=1;
+}
 
 static void Cover(in NestedBlendProgram program,BufferOffset spine,BufferOffset cell,double first,double last,ReadOnlySpan<IntervalNumber> left,ReadOnlySpan<IntervalNumber> right,
     BufferCount depth,CellSummary summary,double childFirst,double childLast,ProofBudget budget)
 {
     Span<IntervalNumber> required=stackalloc IntervalNumber[7],state=stackalloc IntervalNumber[7],bounds=stackalloc IntervalNumber[9];
     for(var i=0;i<7;i++)required[i]=IntervalNumber.Hull(left[i],right[i]);
-    var status=Bound(program,spine,cell,first,last,bounds,state,required,budget);var regular=false;
+    var status=Bound(program,spine,cell,first,last,bounds,state,required,budget);var regular=false;var regularityDetail="not_evaluated";
     if(status==AlgorithmStatus.Success)
     {
         status=SpineParameterMap.Prepare(program,spine,cell,out var prepared);if(status!=AlgorithmStatus.Success)throw new Unproven("prepared cell");
-        budget.Spend("regularity.gauge");GeneratedPlaneParameterMap.Interval(prepared,new(new(first,last),1),out var normal,out var distance,out _,out _);
-        var position=new IntervalVector(state[0],state[1],state[2]);var speed=-(IntervalVector.Dot(normal,position)-distance).Derivative;
-        regular=normal.Norm().Value.Lower>0&&speed.Lower>0&&state[6].Lower>=childFirst&&state[6].Upper<=childLast;
+        budget.Spend("regularity.gauge");GeneratedPlaneParameterMap.Interval(prepared,new(new(first,last),1),out var normal,out _,out _,out _);
+        var position=new IntervalVector(state[0],state[1],state[2]);
+        status=SpineParameterMap.Interval(prepared,new(new(first,last),1),position,out var residual);if(status!=AlgorithmStatus.Success)throw new Unproven("regularity residual");
+        var speed=-residual.Derivative;
+        var norm=normal.Norm().Value;
+        regular=norm.Lower>0&&speed.Lower>0&&state[6].Lower>=childFirst&&state[6].Upper<=childLast;
+        regularityDetail=$"Nnorm=[{norm.Lower:R},{norm.Upper:R}] minus_gT=[{speed.Lower:R},{speed.Upper:R}] childU=[{state[6].Lower:R},{state[6].Upper:R}] finite_child=[{childFirst:R},{childLast:R}]";
         if(regular)
         {
             summary.Include(state);Console.WriteLine($"LEAF cell={cell} domain=[{first:R},{last:R}] depth={depth} normal_nonzero=True minus_gT=[{speed.Lower:R},{speed.Upper:R}] child=[{state[6].Lower:R},{state[6].Upper:R}] joint_contraction=True endpoint_identity=True");return;
         }
     }
-    if(depth==8)throw new Unproven($"cell={cell} finite_piece=[{first:R},{last:R}] depth8 status={status} direction_or_child={regular}");
+    if(depth==8)throw new Unproven($"cell={cell} finite_piece=[{first:R},{last:R}] depth8 status={status} regularity={regularityDetail}");
     var middle=first+(last-first)*.5;if(!(first<middle&&middle<last))throw new Unproven($"cell={cell} parameter resolution");
     Span<IntervalNumber> mid=stackalloc IntervalNumber[7];status=Bound(program,spine,cell,middle,middle,bounds,mid,default,budget);
     if(status!=AlgorithmStatus.Success)throw new Unproven($"cell={cell} midpoint root status={status}");
@@ -129,13 +170,13 @@ static void ProveUniqueFoot(in ParametricSpineCurve curve,ReadOnlySpan<IntervalN
 {
     var point=new IntervalVector(state[0],state[1],state[2]);var margin=(last-first)/32;
     var lo=Math.Max(first,state[6].Lower-margin);var hi=Math.Min(last,state[6].Upper+margin);
-    budget.Spend("foot.derivative");Foot(curve,point,new(lo,hi),out _,out var derivative);
+    budget.Spend($"foot.derivative u=[{lo:R},{hi:R}]");Foot(curve,point,new(lo,hi),out _,out var derivative);
     if(!(derivative.Upper<0))throw new Unproven($"nearest-foot derivative window=[{lo:R},{hi:R}] derivative=[{derivative.Lower:R},{derivative.Upper:R}]");
     Sign(curve,point,first,lo,true,0,budget);Sign(curve,point,hi,last,false,0,budget);
 }
 static void Sign(in ParametricSpineCurve curve,in IntervalVector point,double first,double last,bool positive,BufferCount depth,ProofBudget budget)
 {
-    if(first==last)return;budget.Spend("foot.exclusion");Foot(curve,point,new(first,last),out var value,out _);
+    if(first==last)return;budget.Spend($"foot.exclusion u=[{first:R},{last:R}] depth={depth}");Foot(curve,point,new(first,last),out var value,out _);
     if(positive?value.Lower>0:value.Upper<0)return;
     if(depth==8)throw new Unproven($"other-foot-unexcluded window=[{first:R},{last:R}] h=[{value.Lower:R},{value.Upper:R}] side={(positive?"left":"right")} depth8");
     var middle=first+(last-first)*.5;if(!(first<middle&&middle<last))throw new Unproven("foot interval resolution");
@@ -150,7 +191,7 @@ static void Foot(in ParametricSpineCurve curve,in IntervalVector point,IntervalN
 }
 static AlgorithmStatus Bound(in NestedBlendProgram program,BufferOffset spine,BufferOffset cell,double first,double last,Span<IntervalNumber> bounds,Span<IntervalNumber> state,ReadOnlySpan<IntervalNumber> required,ProofBudget budget)
 {
-    budget.Spend("joint.bound");var view=CellView(program,spine,cell);
+    budget.Context=$"cell={cell} domain=[{first:R},{last:R}]";budget.Spend("joint.bound");var view=CellView(program,spine,cell);
     return JointNestedBlendEvaluation.BoundSharedSpineWitness(view,spine,new(first,last,0,0),bounds,capture:state,require:required);
 }
 static NestedBlendProgram CellView(in NestedBlendProgram program,BufferOffset spine,BufferOffset cell)
@@ -197,7 +238,8 @@ sealed class CellSummary
 sealed class ProofBudget
 {
     internal BufferCount Count;
+    internal string Context="none";
     internal const BufferCount Limit=1024;
-    internal void Spend(string phase){if(Count==Limit)throw new Unproven("budget1024 exhausted at "+phase);Count++;}
+    internal void Spend(string phase){if(Count==Limit)throw new Unproven("budget1024 exhausted at "+phase+" "+Context);Count++;}
 }
 sealed class Unproven(string message):Exception(message);
