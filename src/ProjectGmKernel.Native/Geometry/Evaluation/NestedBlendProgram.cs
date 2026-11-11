@@ -2,6 +2,17 @@ using ProjectGmKernel.Native.Runtime;
 
 namespace ProjectGmKernel.Native.Geometry.Evaluation;
 
+internal enum SpineMapKind : byte { OriginalChart, SharedPlaneGenerated }
+
+// Generated nodes are parallel to Charts (ChartOffset/ChartCount), and are
+// never stored in or interpreted as imported CHART Chord/Scale fields.
+internal struct SharedPlaneNode
+{
+    internal BoundaryRootWitnessId Key;
+    internal double Parameter,Distance,DistanceDerivative;
+    internal KernelVector3 Normal,NormalDerivative;
+}
+
 /// <summary>Immutable instructions compiled from a Blend dependency DAG.
 /// Analytic primitives retain their exact definitions; Blend instructions
 /// retain their actual supports and procedural spine.</summary>
@@ -31,6 +42,7 @@ internal struct BlendSpineInstruction
     internal BufferCount ChartCount;
     internal LimitType StartType,EndType;
     internal KernelSense Sense;
+    internal SpineMapKind MapKind;
     internal double ChordalError,AngularError;
     internal BufferOffset SpineScalarOffset;
     internal SplineDegree SpineDegree;
@@ -53,13 +65,18 @@ internal struct BlendChartInstruction
 
 internal readonly ref struct NestedBlendProgram(ReadOnlySpan<BlendSurfaceInstruction> surfaces,
     ReadOnlySpan<BlendSpineInstruction> spines,ReadOnlySpan<BlendChartInstruction> charts,
-    ReadOnlySpan<double> scalars=default,Span<double> workspace=default)
+    ReadOnlySpan<double> scalars=default,Span<double> workspace=default,ReadOnlySpan<SharedPlaneNode> generatedNodes=default)
 {
     internal ReadOnlySpan<BlendSurfaceInstruction> Surfaces{get;}=surfaces;
     internal ReadOnlySpan<BlendSpineInstruction> Spines{get;}=spines;
     internal ReadOnlySpan<BlendChartInstruction> Charts{get;}=charts;
     internal ReadOnlySpan<double> Scalars{get;}=scalars;
     internal Span<double> Workspace{get;}=workspace;
+    internal ReadOnlySpan<SharedPlaneNode> GeneratedNodes{get;}=generatedNodes;
+    internal bool HasGeneratedMaps
+    {get{foreach(ref readonly var spine in Spines)if(spine.MapKind!=SpineMapKind.OriginalChart)return true;return false;}}
+    internal NestedBlendProgram WithSpines(ReadOnlySpan<BlendSpineInstruction> definitions)
+        =>new(Surfaces,definitions,Charts,Scalars,Workspace,GeneratedNodes);
     internal BCurveView SplineSpine(in BlendSpineInstruction node)
     {
         var count=(node.ChartCount-1)*node.SpineDegree+1;var data=Scalars[node.SpineScalarOffset..];

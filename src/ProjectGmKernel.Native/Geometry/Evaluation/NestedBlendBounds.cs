@@ -291,13 +291,22 @@ internal static partial class JointNestedBlendEvaluation
             if(!acceleration.IsEmpty)
             {
                 // The two surface constraints give n·p'' = -n'·p'.
-                // On this native CHART cell the gauge is affine in XYZ,
-                // so its chord supplies the third row with zero RHS.
-                var chord=new IntervalVector(chartRange[fixedCharts[0]].Chord);
+                // Original CHART has a constant normal and zero gauge RHS.
+                // Generated Hermite planes retain all moving-gauge terms.
+                var chord=new IntervalVector(chartRange[fixedCharts[0]].Chord);IntervalNumber gaugeRhs=0;
+                if(root.MapKind!=SpineMapKind.OriginalChart)
+                {
+                    status=SpineParameterMap.Prepare(program,spine,fixedCharts[0],out var cell);if(status!=AlgorithmStatus.Success)return status;
+                    GeneratedPlaneParameterMap.Interval(cell,new(t,1),out chord,out var d,out var normalSecond,out var distanceSecond);
+                    var normalPrime=new IntervalVector(chord.X.Derivative,chord.Y.Derivative,chord.Z.Derivative);
+                    var position=new IntervalVector(boxes[0],boxes[1],boxes[2]);
+                    gaugeRhs=distanceSecond-2*IntervalVector.Dot(normalPrime,velocity).Value-IntervalVector.Dot(normalSecond,position).Value;
+                }
                 var bc=IntervalVector.Cross(b,chord);var ca=IntervalVector.Cross(chord,a);
                 var determinant=IntervalVector.Dot(a,bc).Value;
                 if(!determinant.Finite||determinant.ContainsZero)return AlgorithmStatus.NotConverged;
                 var secondDerivative=(bc*(-IntervalVector.Dot(da,velocity).Value)+ca*(-IntervalVector.Dot(db,velocity).Value))/determinant;
+                if(root.MapKind!=SpineMapKind.OriginalChart)secondDerivative+=IntervalVector.Cross(a,b)*gaugeRhs/determinant;
                 acceleration[0]=IntervalVector.Dot(secondDerivative,new IntervalVector(accelerationNormal)).Value;
                 return acceleration[0].Finite?AlgorithmStatus.Success:AlgorithmStatus.NotConverged;
             }
@@ -353,7 +362,8 @@ internal static partial class JointNestedBlendEvaluation
             if(SpineParameterMap.Explicit(spine)){if(rhs[parameterIndex].Upper>=0)return AlgorithmStatus.NotConverged;continue;}
             status=IntervalNormal(program,spine.First,nodes,root,variables,out _,out var a,cache);if(status!=AlgorithmStatus.Success)return status;
             status=IntervalNormal(program,spine.Second,nodes,root,variables,out _,out var b,cache);if(status!=AlgorithmStatus.Success)return status;
-            status=SpineParameterMap.Gradient(program.Spines[nodes[root].Spine],Chart(program,nodes[root].Spine)[charts[root]],variables[nodes[root].Offset+3],out var gauge);
+            status=SpineParameterMap.Prepare(program,nodes[root].Spine,charts[root],out var cell);if(status!=AlgorithmStatus.Success)return status;
+            status=SpineParameterMap.Gradient(cell,variables[nodes[root].Offset+3],out var gauge);
             if(status!=AlgorithmStatus.Success)return status;
             var orientation=IntervalVector.Dot(IntervalVector.Cross(a,b),gauge).Value;
             if((rhs[parameterIndex]*orientation).Upper>=0)return AlgorithmStatus.NotConverged;

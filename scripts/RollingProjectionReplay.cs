@@ -2,6 +2,7 @@
 #:project ../src/ProjectGmKernel.Native/ProjectGmKernel.Native.csproj
 #:property AssemblyName=BooleanOperationOracle
 #:property AllowUnsafeBlocks=true
+#:property UseFiniteProjectionSnapshot=true
 using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
@@ -16,14 +17,15 @@ if(args.Length==0)throw new ArgumentException("Provide a project-relative projec
 var path=Path.GetFullPath(Path.Combine(Path.GetDirectoryName(Source())!,"..",args[0]));
 using var file=File.OpenRead(path);using var reader=new BinaryReader(file);
 Console.WriteLine($"SNAPSHOT sha256={Convert.ToHexStringLower(SHA256.HashData(file))}");file.Position=0;
-if(reader.ReadString()!="GM finite projection v1")throw new Exception("snapshot version");
+var legacy=FiniteProjectionSnapshot.ReadVersion(reader);
 var spine=reader.ReadInt32();var first=reader.ReadDouble();var last=reader.ReadDouble();
 var witness=Read<IntervalNumber>(reader);var surfaces=Read<BlendSurfaceInstruction>(reader);
-var spines=Read<BlendSpineInstruction>(reader);var charts=Read<BlendChartInstruction>(reader);var scalars=Read<double>(reader);
+var spines=FiniteProjectionSnapshot.ReadSpines(reader,legacy);var charts=Read<BlendChartInstruction>(reader);var scalars=Read<double>(reader);
+var generatedNodes=legacy?[]:Read<SharedPlaneNode>(reader);
 var negative=args.Contains("--wrong-phase")||args.Contains("--exclude-root");
 if(args.Contains("--wrong-phase"))witness[6]+=.01;
 if(args.Contains("--exclude-root"))last=first+(last-first)*.5;
-var program=new NestedBlendProgram(surfaces,spines,charts,scalars);var watch=Stopwatch.StartNew();
+var program=new NestedBlendProgram(surfaces,spines,charts,scalars,generatedNodes:generatedNodes);var watch=Stopwatch.StartNew();
 var definition=spines[spine];var anchors=charts.AsSpan(definition.ChartOffset,definition.ChartCount);
 var closed=anchors[0].Position.X==anchors[^1].Position.X&&anchors[0].Position.Y==anchors[^1].Position.Y&&anchors[0].Position.Z==anchors[^1].Position.Z;
 Console.WriteLine($"CARRIER charts={definition.ChartCount} start={definition.StartType} end={definition.EndType} same_terminal_position={closed} chordal_error={definition.ChordalError:R}");
@@ -90,7 +92,7 @@ static AlgorithmStatus BoundNativeCell(in NestedBlendProgram program,int spine,i
 {
     Span<BlendSpineInstruction> definitions=stackalloc BlendSpineInstruction[program.Spines.Length];program.Spines.CopyTo(definitions);
     definitions[spine].ChartOffset+=cell;definitions[spine].ChartCount=2;
-    var view=new NestedBlendProgram(program.Surfaces,definitions,program.Charts,program.Scalars);
+    var view=program.WithSpines(definitions);
     Span<IntervalNumber> bounds=stackalloc IntervalNumber[9];
     return JointNestedBlendEvaluation.BoundSharedSpineWitness(view,spine,new(station,station,0,0),bounds,capture:capture,require:required);
 }

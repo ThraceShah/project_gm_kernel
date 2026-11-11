@@ -10,8 +10,54 @@ namespace ProjectGmKernel.Native.Geometry.Evaluation;
 /// position and derivative, never a piecewise chord parameterisation.</summary>
 internal static class SpineParameterMap
 {
-    internal static bool Explicit(in BlendSpineInstruction spine)=>spine.Curve.Kind!=CurveClass.None;
-    internal static bool Periodic(in BlendSpineInstruction spine)=>spine.Curve.Kind is CurveClass.Circle or CurveClass.Ellipse
+    internal static AlgorithmStatus Prepare(in NestedBlendProgram program,BlendSpineIndex index,BufferOffset segment,out SpineParameterCell cell)
+    {
+        cell=default;if(index<0||index>=program.Spines.Length)return AlgorithmStatus.InvalidInput;
+        var spine=program.Spines[index];if(segment<0||segment>=spine.ChartCount-1)return AlgorithmStatus.InvalidInput;
+        var offset=spine.ChartOffset+segment;var chart=program.Charts[offset];
+        if(spine.MapKind==SpineMapKind.OriginalChart){cell=new(spine,chart);return AlgorithmStatus.Success;}
+        if(spine.MapKind!=SpineMapKind.SharedPlaneGenerated||Explicit(spine)||offset+1>=program.GeneratedNodes.Length)return AlgorithmStatus.Unsupported;
+        var a=program.GeneratedNodes[offset];var b=program.GeneratedNodes[offset+1];
+        if(a.Key<0||b.Key<0||a.Parameter!=chart.Parameter||b.Parameter!=program.Charts[offset+1].Parameter||!(b.Parameter>a.Parameter)
+            ||!Valid(a)||!Valid(b))return AlgorithmStatus.InvalidInput;
+        cell=new(spine,chart,a,b);return AlgorithmStatus.Success;
+        static bool Valid(in SharedPlaneNode node)=>IsFinite(node.Normal)&&IsFinite(node.NormalDerivative)
+            &&double.IsFinite(node.Parameter)&&double.IsFinite(node.Distance)&&double.IsFinite(node.DistanceDerivative)
+            &&Dot(node.Normal,node.Normal)>0;
+    }
+
+    internal static AlgorithmStatus Scalar(in SpineParameterCell cell,double t,in KernelVector3 point,out double value,out KernelVector3 gradient,out double parameterDerivative)
+    {
+        if(cell.Spine.MapKind==SpineMapKind.OriginalChart)return Scalar(cell.Spine,cell.Chart,t,point,out value,out gradient,out parameterDerivative);
+        value=parameterDerivative=0;gradient=default;if(cell.Spine.MapKind!=SpineMapKind.SharedPlaneGenerated)return AlgorithmStatus.Unsupported;
+        GeneratedPlaneParameterMap.Series(cell,TaylorJet.Variable(t,1),out var normal,out var distance);
+        var residual=TaylorVector.Dot(normal,TaylorVector.Constant(point,1))-distance;
+        gradient=normal.Value;value=residual[0];parameterDerivative=residual[1];
+        return residual.Finite&&normal.Finite?AlgorithmStatus.Success:AlgorithmStatus.NotConverged;
+    }
+    internal static AlgorithmStatus Series(in SpineParameterCell cell,TaylorJet t,in TaylorVector point,out TaylorJet value)
+    {
+        if(cell.Spine.MapKind==SpineMapKind.OriginalChart)return Series(cell.Spine,cell.Chart,t,point,out value);
+        value=default;if(cell.Spine.MapKind!=SpineMapKind.SharedPlaneGenerated)return AlgorithmStatus.Unsupported;
+        GeneratedPlaneParameterMap.Series(cell,t,out var normal,out var distance);value=TaylorVector.Dot(normal,point)-distance;
+        return value.Finite?AlgorithmStatus.Success:AlgorithmStatus.NotConverged;
+    }
+    internal static AlgorithmStatus Interval(in SpineParameterCell cell,IntervalDual t,in IntervalVector point,out IntervalDual value)
+    {
+        if(cell.Spine.MapKind==SpineMapKind.OriginalChart)return Interval(cell.Spine,cell.Chart,t,point,out value);
+        value=default;if(cell.Spine.MapKind!=SpineMapKind.SharedPlaneGenerated)return AlgorithmStatus.Unsupported;
+        GeneratedPlaneParameterMap.Interval(cell,t,out var normal,out var distance,out _,out _);value=IntervalVector.Dot(normal,point)-distance;
+        return value.Finite?AlgorithmStatus.Success:AlgorithmStatus.NotConverged;
+    }
+    internal static AlgorithmStatus Gradient(in SpineParameterCell cell,IntervalDual t,out IntervalVector gradient)
+    {
+        if(cell.Spine.MapKind==SpineMapKind.OriginalChart)return Gradient(cell.Spine,cell.Chart,t,out gradient);
+        gradient=default;if(cell.Spine.MapKind!=SpineMapKind.SharedPlaneGenerated)return AlgorithmStatus.Unsupported;
+        GeneratedPlaneParameterMap.Interval(cell,t,out gradient,out _,out _,out _);
+        return gradient.Finite?AlgorithmStatus.Success:AlgorithmStatus.NotConverged;
+    }
+    internal static bool Explicit(in BlendSpineInstruction spine)=>spine.MapKind==SpineMapKind.OriginalChart&&spine.Curve.Kind!=CurveClass.None;
+    internal static bool Periodic(in BlendSpineInstruction spine)=>spine.MapKind==SpineMapKind.OriginalChart&&spine.Curve.Kind is CurveClass.Circle or CurveClass.Ellipse
         &&spine.StartType==LimitType.Help&&spine.EndType==LimitType.Help;
 
     // Coefficient identities cover the complete conic, including periodic
@@ -76,6 +122,7 @@ internal static class SpineParameterMap
     internal static AlgorithmStatus Scalar(in BlendSpineInstruction spine,in BlendChartInstruction chart,double t,in KernelVector3 point,
         out double value,out KernelVector3 gradient,out double parameterDerivative)
     {
+        if(spine.MapKind!=SpineMapKind.OriginalChart){value=parameterDerivative=0;gradient=default;return AlgorithmStatus.Unsupported;}
         if(!Explicit(spine))
         {
             value=Dot(chart.Chord,Sub(point,chart.Position))-(t-chart.Parameter)/chart.Scale;
@@ -90,6 +137,7 @@ internal static class SpineParameterMap
 
     internal static AlgorithmStatus Series(in BlendSpineInstruction spine,in BlendChartInstruction chart,TaylorJet t,in TaylorVector point,out TaylorJet value)
     {
+        if(spine.MapKind!=SpineMapKind.OriginalChart){value=default;return AlgorithmStatus.Unsupported;}
         if(!Explicit(spine)){value=TaylorVector.Dot(point-TaylorVector.Constant(chart.Position,t.Order),TaylorVector.Constant(chart.Chord,t.Order))-(t-chart.Parameter)/chart.Scale;return AlgorithmStatus.Success;}
         value=default;var status=Series(spine.Curve,t,out var exact,out var tangent);if(status!=AlgorithmStatus.Success)return status;
         value=TaylorVector.Dot(point-exact,tangent);return AlgorithmStatus.Success;
@@ -97,6 +145,7 @@ internal static class SpineParameterMap
 
     internal static AlgorithmStatus Interval(in BlendSpineInstruction spine,in BlendChartInstruction chart,IntervalDual t,in IntervalVector point,out IntervalDual value)
     {
+        if(spine.MapKind!=SpineMapKind.OriginalChart){value=default;return AlgorithmStatus.Unsupported;}
         if(!Explicit(spine)){value=IntervalVector.Dot(point-new IntervalVector(chart.Position),new IntervalVector(chart.Chord))-(t-chart.Parameter)/chart.Scale;return AlgorithmStatus.Success;}
         value=default;var status=Interval(spine.Curve,t,out var exact,out var tangent);if(status!=AlgorithmStatus.Success)return status;
         value=IntervalVector.Dot(point-exact,tangent);return AlgorithmStatus.Success;
@@ -104,6 +153,7 @@ internal static class SpineParameterMap
 
     internal static AlgorithmStatus Gradient(in BlendSpineInstruction spine,in BlendChartInstruction chart,IntervalDual t,out IntervalVector gradient)
     {
+        if(spine.MapKind!=SpineMapKind.OriginalChart){gradient=default;return AlgorithmStatus.Unsupported;}
         if(!Explicit(spine)){gradient=new(chart.Chord);return AlgorithmStatus.Success;}
         return Interval(spine.Curve,t,out _,out gradient);
     }

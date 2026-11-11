@@ -315,6 +315,7 @@ internal static unsafe partial class KernelRuntime
         parameter=0;isolation=UncertifiedStation;
         Span<IntervalNumber> bounds=stackalloc IntervalNumber[9];
         var definition=program.Spines[cutSpine];
+        if(definition.MapKind!=SpineMapKind.OriginalChart)return ParasolidConstants.PK_ERROR_cant_do_intersect;
         var position=new IntervalVector(witness[0],witness[1],witness[2]);
         var charts=program.Charts.Slice(definition.ChartOffset,definition.ChartCount);
         BufferOffset foundChart=-1;var paired=false;var native=default(IntervalNumber);var covered=cut.First;var station=0.0;

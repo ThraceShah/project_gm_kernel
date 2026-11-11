@@ -261,7 +261,8 @@ internal static partial class JointNestedBlendEvaluation
             var found=Partial(program,program.Spines[nodes[root].Spine].First,nodes,root,state,out var first,out _,out _,out _);if(found!=AlgorithmStatus.Success)return found;
             found=Partial(program,program.Spines[nodes[root].Spine].Second,nodes,root,state,out var second,out _,out _,out _);if(found!=AlgorithmStatus.Success)return found;
             var charts=Chart(program,nodes[root].Spine);var segment=0;var t=state[nodes[root].Offset+3];while(segment<charts.Length-2&&charts[segment+1].Parameter<=t)segment++;
-            found=SpineParameterMap.Scalar(program.Spines[nodes[root].Spine],charts[segment],t,Point(state,nodes[root].Offset),out _,out var gauge,out _);
+            found=SpineParameterMap.Prepare(program,nodes[root].Spine,segment,out var cell);if(found!=AlgorithmStatus.Success)return found;
+            found=SpineParameterMap.Scalar(cell,t,Point(state,nodes[root].Offset),out _,out var gauge,out _);
             if(found!=AlgorithmStatus.Success)return found;
             var orientation=Dot(Cross(first.Gradient,second.Gradient),gauge);
             if(!(rhs[parameterIndex]*orientation<0)||!double.IsFinite(rhs[parameterIndex]))return AlgorithmStatus.Singular;
@@ -306,7 +307,8 @@ internal static partial class JointNestedBlendEvaluation
             var t=i==0&&!nearest?parameter:state[node.Offset+3];var charts=Chart(program,node.Spine);
             if(!InChartDomain(program,node.Spine,t,i!=0||nearest))return AlgorithmStatus.InvalidInput;
             var segment=0;while(segment<charts.Length-2&&charts[segment+1].Parameter<=t)segment++;
-            var chart=charts[segment];status=SpineParameterMap.Scalar(spine,chart,t,point,out residual[node.Offset+2],out var gauge,out var dt);
+            status=SpineParameterMap.Prepare(program,node.Spine,segment,out var cell);if(status!=AlgorithmStatus.Success)return status;
+            status=SpineParameterMap.Scalar(cell,t,point,out residual[node.Offset+2],out var gauge,out var dt);
             if(status!=AlgorithmStatus.Success)return status;
             AddGradient(matrix,n,node.Offset+2,node.Offset,gauge);
             if(i==0&&boundaryUv>=0)
@@ -418,8 +420,9 @@ internal static partial class JointNestedBlendEvaluation
             var t=i==0&&!nearest?parameter:variables[node.Offset+3];var charts=Chart(program,node.Spine);
             if(!InChartDomain(program,node.Spine,t[0],i!=0||nearest))return AlgorithmStatus.InvalidInput;
             var segment=0;while(segment<charts.Length-2&&charts[segment+1].Parameter<=t[0])segment++;
-            var chart=charts[segment];var point=Point(variables,node.Offset);
-            status=SpineParameterMap.Series(spine,chart,t,point,out residual[node.Offset+2]);if(status!=AlgorithmStatus.Success)return status;
+            var point=Point(variables,node.Offset);
+            status=SpineParameterMap.Prepare(program,node.Spine,segment,out var cell);if(status!=AlgorithmStatus.Success)return status;
+            status=SpineParameterMap.Series(cell,t,point,out residual[node.Offset+2]);if(status!=AlgorithmStatus.Success)return status;
             if(i!=0||nearest)
             {
                 var tangent=TaylorVector.Cross(normals0[i],normals1[i]);if(!(tangent.Norm()[0]>1e-10))return AlgorithmStatus.Singular;

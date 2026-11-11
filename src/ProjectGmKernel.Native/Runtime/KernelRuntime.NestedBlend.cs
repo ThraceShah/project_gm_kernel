@@ -31,6 +31,7 @@ internal static unsafe partial class KernelRuntime
         in NestedBlendProgram program,BlendSurfaceIndex root,SurfTag* result)
     {
         if(result!=null)*result=0;
+        if(program.HasGeneratedMaps)return ParasolidConstants.PK_ERROR_not_implemented;
         fixed(BlendSurfaceInstruction* surfaces=program.Surfaces)
         fixed(BlendSpineInstruction* spines=program.Spines)
         fixed(BlendChartInstruction* charts=program.Charts)
@@ -46,6 +47,7 @@ internal static unsafe partial class KernelRuntime
     internal static int BindNestedBlendSpine(SurfTag first,SurfTag second,in NestedBlendProgram program,BlendSpineIndex root,CurveTag* result,ReadOnlySpan<double> uv=default)
     {
         if(result!=null)*result=0;
+        if(program.HasGeneratedMaps)return ParasolidConstants.PK_ERROR_not_implemented;
         fixed(BlendSurfaceInstruction* surfaces=program.Surfaces)
         fixed(BlendSpineInstruction* spines=program.Spines)
         fixed(BlendChartInstruction* charts=program.Charts)

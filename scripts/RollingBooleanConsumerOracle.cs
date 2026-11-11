@@ -5,6 +5,7 @@
 #:property UsePskernelSharpUsings=true
 #:property UseParasolidScriptHost=true
 #:property AllowUnsafeBlocks=true
+#:property UseFiniteProjectionSnapshot=true
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
@@ -189,7 +190,7 @@ static void CaptureProjection(in NestedBlendProgram program,int spine,double fir
 {
     using var file=File.Create(path);using var writer=new BinaryWriter(file);
     writer.Write("GM finite projection v1");writer.Write(spine);writer.Write(first);writer.Write(last);
-    WriteValues(writer,witness);WriteValues(writer,program.Surfaces);WriteValues(writer,program.Spines);WriteValues(writer,program.Charts);WriteValues(writer,program.Scalars);
+    WriteValues(writer,witness);WriteValues(writer,program.Surfaces);FiniteProjectionSnapshot.WriteLegacySpines(writer,program.Spines);WriteValues(writer,program.Charts);WriteValues(writer,program.Scalars);
     Console.WriteLine($"CAPTURE PROJECTION {Path.GetFileName(path)} domain=[{first:R},{last:R}] witness={witness.Length}");
 }
 static void WriteValues<T>(BinaryWriter writer,ReadOnlySpan<T> values)where T:unmanaged

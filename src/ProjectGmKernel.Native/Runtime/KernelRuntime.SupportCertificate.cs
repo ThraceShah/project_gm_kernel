@@ -55,6 +55,7 @@ internal static unsafe partial class KernelRuntime
     // unrelated stack data when identical supports are compiled separately.
     private static bool SameBlendSupportProgram(in NestedBlendProgram a,in NestedBlendProgram b)
     {
+        if(a.HasGeneratedMaps||b.HasGeneratedMaps)return false; // unpublished candidate identity is not a runtime support certificate
         if(a.Surfaces.Length!=b.Surfaces.Length||a.Spines.Length!=b.Spines.Length||a.Charts.Length!=b.Charts.Length
             ||!a.Scalars.SequenceEqual(b.Scalars))return false;
         for(var i=0;i<a.Surfaces.Length;i++)if(!SameBlendSupportInstruction(a.Surfaces[i],b.Surfaces[i]))return false;

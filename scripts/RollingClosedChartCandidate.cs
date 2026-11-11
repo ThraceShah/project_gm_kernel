@@ -2,8 +2,7 @@
 #:project ../src/ProjectGmKernel.Native/ProjectGmKernel.Native.csproj
 #:property AssemblyName=BooleanOperationOracle
 #:property AllowUnsafeBlocks=true
-global using BufferOffset=System.Int32;
-global using BufferCount=System.Int32;
+#:property UseFiniteProjectionSnapshot=true
 global using BlendSpineIndex=System.Int32;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
@@ -127,9 +126,9 @@ static Snapshot Load(string name)
 {
     using var file=File.OpenRead(PathFromRoot(name));using var reader=new BinaryReader(file);
     Console.WriteLine($"INPUT path={name} sha256={Convert.ToHexStringLower(SHA256.HashData(file))}");file.Position=0;
-    if(reader.ReadString()!="GM finite projection v1")throw new Exception("snapshot version");
+    if(!FiniteProjectionSnapshot.ReadVersion(reader))throw new InvalidDataException("old candidate preparation accepts only original v1 input");
     return new(){Spine=reader.ReadInt32(),First=reader.ReadDouble(),Last=reader.ReadDouble(),Witness=Read<IntervalNumber>(reader),
-        Surfaces=Read<BlendSurfaceInstruction>(reader),Spines=Read<BlendSpineInstruction>(reader),Charts=Read<BlendChartInstruction>(reader),Scalars=Read<double>(reader)};
+        Surfaces=Read<BlendSurfaceInstruction>(reader),Spines=FiniteProjectionSnapshot.ReadSpines(reader,legacy:true),Charts=Read<BlendChartInstruction>(reader),Scalars=Read<double>(reader)};
 }
 static T[] Read<T>(BinaryReader reader)where T:unmanaged
 {
@@ -149,7 +148,7 @@ static void Save(Snapshot data,string name)
     using(var writer=new BinaryWriter(file))
     {
         writer.Write("GM finite projection v1");writer.Write(data.Spine);writer.Write(data.First);writer.Write(data.Last);
-        Write(writer,data.Witness);Write(writer,data.Surfaces);Write(writer,data.Spines);Write(writer,data.Charts);Write(writer,data.Scalars);
+        Write(writer,data.Witness);Write(writer,data.Surfaces);FiniteProjectionSnapshot.WriteLegacySpines(writer,data.Spines);Write(writer,data.Charts);Write(writer,data.Scalars);
     }
     using var saved=File.OpenRead(PathFromRoot(name));Console.WriteLine($"FROZEN path={name} sha256={Convert.ToHexStringLower(SHA256.HashData(saved))}");
 }

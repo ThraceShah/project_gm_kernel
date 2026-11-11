@@ -1,8 +1,7 @@
 #!/usr/bin/env dotnet run
 #:project ../src/ProjectGmKernel.Native/ProjectGmKernel.Native.csproj
 #:property AssemblyName=BooleanOperationOracle
-global using BufferOffset=System.Int32;
-global using BufferCount=System.Int32;
+#:property UseFiniteProjectionSnapshot=true
 global using BlendSpineIndex=System.Int32;
 using System.Numerics;
 using System.Runtime.CompilerServices;
@@ -20,9 +19,9 @@ if(args.Length!=1)throw new ArgumentException("Project-relative frozen candidate
 var path=Path.GetFullPath(Path.Combine(Path.GetDirectoryName(Source())!,"..",args[0]));
 using var file=File.OpenRead(path);using var reader=new BinaryReader(file);
 Console.WriteLine($"SNAPSHOT sha256={Convert.ToHexStringLower(SHA256.HashData(file))}");file.Position=0;
-if(reader.ReadString()!="GM finite projection v1")throw new Exception("snapshot version");
+if(!FiniteProjectionSnapshot.ReadVersion(reader))throw new InvalidDataException("old affine transition checker accepts only v1 OriginalChart");
 var spine=reader.ReadInt32();reader.ReadDouble();reader.ReadDouble();Read<IntervalNumber>(reader);
-var surfaces=Read<BlendSurfaceInstruction>(reader);var spines=Read<BlendSpineInstruction>(reader);
+var surfaces=Read<BlendSurfaceInstruction>(reader);var spines=FiniteProjectionSnapshot.ReadSpines(reader,legacy:true);
 var charts=Read<BlendChartInstruction>(reader);var scalars=Read<double>(reader);
 var definition=spines[spine];var frames=charts.AsSpan(definition.ChartOffset,definition.ChartCount);
 var plane=surfaces[definition.First].IsBlend?surfaces[definition.Second]:surfaces[definition.First];
