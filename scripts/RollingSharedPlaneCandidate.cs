@@ -112,7 +112,7 @@ try
     Console.WriteLine("QUALIFICATION CoverageUnproven consumer_inverse_not_integrated=True published=False Boolean_not_run=True");
 }
 catch(Unproven e){Console.WriteLine($"STOP CoverageUnproven reason={e.Message} finite={finite}/{cells} transitions={transitions}/{cells} unique_finite_foot={globalFeet}/{cells} calls={budget.Count}/{ProofBudget.Limit} published=False Boolean_not_run=True");}
-for(var i=0;i<cells;i++)Console.WriteLine($"CELL_STATUS cell={i} transition={transitionStates[i]??"NotRun"} finite={cellStates[i]??"NotRun"} finite_foot={footStates[i]??"NotRun"} leaves={summaries[i].Leaves}");
+for(var i=0;i<cells;i++)Console.WriteLine($"CELL_STATUS cell={i} transition={transitionStates[i]??"NotRun"} finite={cellStates[i]??"NotRun"} finite_foot={footStates[i]??"NotRun"} owner=Unproven leaves={summaries[i].Leaves}");
 }
 
 static void Replay(string path,string expectedHash,bool inspect)
