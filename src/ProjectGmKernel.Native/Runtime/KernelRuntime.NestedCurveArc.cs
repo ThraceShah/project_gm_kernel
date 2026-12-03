@@ -106,7 +106,7 @@ internal static unsafe partial class KernelRuntime
         return Match(u0,u1,end.param[0])&&Match(v0,v1,end.param[1]);
     }
 
-    private readonly ref struct NestedBranchStationMap
+    internal readonly ref struct NestedBranchStationMap
     {
         private readonly ReadOnlySpan<double> _stations;
         private readonly ReadOnlySpan<double> _parameters;
@@ -167,6 +167,7 @@ internal static unsafe partial class KernelRuntime
             ReadOnlySpan<BlendChartInstruction> originalCharts,
             double lower, double upper, double tolerance = 1e-7)
         {
+            if (!double.IsFinite(lower) || !double.IsFinite(upper) || !(upper > lower)) return false;
             if (_stations.Length < 2 || _parameters.Length < _stations.Length) return false;
             if (_stations[0] != lower || _stations[^1] != upper) return false;
             for (var i = 0; i < _stations.Length - 1; i++)
@@ -174,12 +175,51 @@ internal static unsafe partial class KernelRuntime
                 if (!(_stations[i + 1] > _stations[i]) || !(_parameters[i + 1] > _parameters[i]))
                     return false;
             }
-            var prevP = _parameters[0];
+
             Span<KernelVector3> origJet = stackalloc KernelVector3[2];
             Span<KernelVector3> newJet = stackalloc KernelVector3[2];
             Span<double> origUv = stackalloc double[4];
             Span<double> newUv = stackalloc double[4];
 
+            // 1. Verify lower endpoint
+            if (JointNestedBlendEvaluation.EvaluateSpine(originalProgram, originalSpine, lower, 1, origJet, origUv) != AlgorithmStatus.Success)
+                return false;
+            if (JointNestedBlendEvaluation.EvaluateSpine(compiledProgram, newSpine, _parameters[0], 1, newJet, newUv) != AlgorithmStatus.Success)
+                return false;
+            if (!MatchEvaluation(origJet[0], origJet[1], origUv, newJet[0], newJet[1], newUv, tolerance))
+                return false;
+
+            // 2. Verify upper endpoint
+            if (JointNestedBlendEvaluation.EvaluateSpine(originalProgram, originalSpine, upper, 1, origJet, origUv) != AlgorithmStatus.Success)
+                return false;
+            if (JointNestedBlendEvaluation.EvaluateSpine(compiledProgram, newSpine, _parameters[_stations.Length - 1], 1, newJet, newUv) != AlgorithmStatus.Success)
+                return false;
+            if (!MatchEvaluation(origJet[0], origJet[1], origUv, newJet[0], newJet[1], newUv, tolerance))
+                return false;
+
+            // 3. Dense whole-domain interior coverage across every segment
+            ReadOnlySpan<double> fractions = stackalloc double[3] { 0.25, 0.50, 0.75 };
+            for (var i = 0; i < _stations.Length - 1; i++)
+            {
+                var s0 = _stations[i]; var s1 = _stations[i + 1];
+                var p0 = _parameters[i]; var p1 = _parameters[i + 1];
+                var sSpan = s1 - s0; var pSpan = p1 - p0;
+                for (var f = 0; f < fractions.Length; f++)
+                {
+                    var u = fractions[f];
+                    var tMid = s0 + u * sSpan;
+                    var pMid = p0 + u * pSpan;
+                    if (JointNestedBlendEvaluation.EvaluateSpine(originalProgram, originalSpine, tMid, 1, origJet, origUv) != AlgorithmStatus.Success)
+                        return false;
+                    if (JointNestedBlendEvaluation.EvaluateSpine(compiledProgram, newSpine, pMid, 1, newJet, newUv) != AlgorithmStatus.Success)
+                        return false;
+                    if (!MatchEvaluation(origJet[0], origJet[1], origUv, newJet[0], newJet[1], newUv, tolerance))
+                        return false;
+                }
+            }
+
+            // 4. Verify all original chart anchors inside (lower, upper)
+            var prevP = _parameters[0];
             for (var k = 0; k < originalCharts.Length; k++)
             {
                 var tOld = originalCharts[k].Parameter;
@@ -192,23 +232,50 @@ internal static unsafe partial class KernelRuntime
                 if (JointNestedBlendEvaluation.EvaluateSpine(compiledProgram, newSpine, pNew, 1, newJet, newUv) != AlgorithmStatus.Success)
                     return false;
 
-                var diff = EvaluationMath.Sub(newJet[0], origJet[0]);
-                var tLenSq = EvaluationMath.Dot(newJet[1], newJet[1]);
-                if (tLenSq > 0)
-                {
-                    var pProj = Math.Clamp(pNew - EvaluationMath.Dot(diff, newJet[1]) / tLenSq, _parameters[0], _parameters[^1]);
-                    if (JointNestedBlendEvaluation.EvaluateSpine(compiledProgram, newSpine, pProj, 1, newJet, newUv) == AlgorithmStatus.Success)
-                        diff = EvaluationMath.Sub(newJet[0], origJet[0]);
-                }
-                var distSq = EvaluationMath.Dot(diff, diff);
-                if (distSq > tolerance * tolerance) return false;
-
-                var dotT = EvaluationMath.Dot(EvaluationMath.Unit(origJet[1]), EvaluationMath.Unit(newJet[1]));
-                if (!(dotT > 0.99)) return false;
+                if (!MatchEvaluation(origJet[0], origJet[1], origUv, newJet[0], newJet[1], newUv, tolerance))
+                    return false;
 
                 prevP = pNew;
             }
+
             return true;
+
+            static bool MatchEvaluation(
+                in KernelVector3 pOrig, in KernelVector3 tOrig, ReadOnlySpan<double> uvOrig,
+                in KernelVector3 pNew, in KernelVector3 tNew, ReadOnlySpan<double> uvNew,
+                double tol)
+            {
+                var diff = EvaluationMath.Sub(pNew, pOrig);
+                if (EvaluationMath.Dot(diff, diff) > tol * tol) return false;
+
+                var lenOrigSq = EvaluationMath.Dot(tOrig, tOrig);
+                var lenNewSq = EvaluationMath.Dot(tNew, tNew);
+                if (lenOrigSq <= 0 || lenNewSq <= 0) return false;
+
+                var dotT = EvaluationMath.Dot(EvaluationMath.Unit(tOrig), EvaluationMath.Unit(tNew));
+                if (!(dotT > 0.99)) return false;
+
+                return MatchContacts(uvOrig, uvNew);
+            }
+
+            static bool MatchContacts(ReadOnlySpan<double> uvOrig, ReadOnlySpan<double> uvNew)
+            {
+                if (uvOrig.IsEmpty || uvNew.IsEmpty || uvOrig.Length < 4 || uvNew.Length < 4) return true;
+                bool direct = MatchPair(uvOrig[0], uvOrig[1], uvNew[0], uvNew[1]) && MatchPair(uvOrig[2], uvOrig[3], uvNew[2], uvNew[3]);
+                if (direct) return true;
+                bool swapped = MatchPair(uvOrig[0], uvOrig[1], uvNew[2], uvNew[3]) && MatchPair(uvOrig[2], uvOrig[3], uvNew[0], uvNew[1]);
+                return swapped;
+            }
+
+            static bool MatchPair(double u0, double v0, double u1, double v1)
+            {
+                if (!double.IsFinite(u0) || !double.IsFinite(v0) || !double.IsFinite(u1) || !double.IsFinite(v1)) return true;
+                var du = Math.Abs(u0 - u1);
+                var dv = Math.Abs(v0 - v1);
+                bool okU = du <= 1e-5 || Math.Abs(du - Math.Tau) <= 1e-5;
+                bool okV = dv <= 1e-5 || Math.Abs(dv - Math.Tau) <= 1e-5;
+                return okU && okV;
+            }
         }
     }
 
