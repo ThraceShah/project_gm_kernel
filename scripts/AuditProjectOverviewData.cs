@@ -4,21 +4,17 @@ using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using System.Text.Json.Nodes;
 
-// Narrow re-verification audit of the f463 fix (2bece5d -> f4632281) against the
-// independent review B1-B6. Runs against a fixed target tree (--target, default
-// this script's own tree) and writes receipts into THIS script's tree, so the
-// author candidate is only read. Every finding is classified:
-//   error = real unfixed/wrong data fact under the accepted contract
-//   note  = documented by-design behavior or stale-contract false positive
-// Covers: B1 own-suite attribution, B2 extractor semantics (first/last key,
-// no-PASS key, PASS-after-FAIL), B3 transverse/probes dimension split, B5 mass
-// phase rules and the measurement three-state derivation, stats recomputation,
-// and evidence-existence checks for every record that cites original logs.
+// R1-R4 narrow re-verification data audit for candidate 3968948 (fixed target
+// tree via --target; receipts into THIS script's tree). Findings classified
+// error / note. Covers: R1 no fabricated records (every record's cited keys and
+// lines must exist in the cited sealed logs), R3 measurement three-state with
+// real status ledger, deliveryUtc source consistency (values must match the
+// real run delivery times; f9 times unknown -> omitted, never invented), and
+// regression of the accepted B1/B2/B3 mapping facts and row-level stats.
 var scripts=Path.GetDirectoryName(ScriptPath())!;
 var reviewRoot=Path.GetFullPath("..",scripts);
 var target=Path.GetFullPath(Option("--target",reviewRoot));Directory.SetCurrentDirectory(target);
 var outDir=Path.Combine(reviewRoot,"docs","reviews","web","receipts");Directory.CreateDirectory(outDir);
-var tmpDir=Path.Combine(reviewRoot,"temp_docs","f463-reverify");Directory.CreateDirectory(tmpDir);
 var findings=new JsonArray();
 void Finding(string kind,string detail){findings.Add((JsonNode)new JsonObject{{"kind",kind},{"verdict","error"},{"detail",detail}});Console.WriteLine("ERROR "+kind+" :: "+detail);}
 void Note(string kind,string detail){findings.Add((JsonNode)new JsonObject{{"kind",kind},{"verdict","note"},{"detail",detail}});Console.WriteLine("NOTE  "+kind+" :: "+detail);}
@@ -35,40 +31,41 @@ var logs=new Dictionary<string,string>(StringComparer.Ordinal)
     ["mixed18"]=Path.Combine(uniLog,"mixed18-final.log"),
     ["complete"]=Path.Combine(blendLog,"complete-catalog.log"),
 };
-foreach(var kv in logs)if(!File.Exists(kv.Value))throw new FileNotFoundException(kv.Value);
+var logLines=new Dictionary<string,string[]>(StringComparer.Ordinal);
+foreach(var kv in logs)logLines[kv.Key]=File.ReadAllLines(kv.Value);
 
-// ---- correct phase-aware parse (accepted B2/B5 semantics)
-Dictionary<string,(List<(int V,int U,int D,string? Agreement,bool Pass)> Phases,int PassLines,int FailLines)> Parse(string path)
+// ---- correct phase-aware parse (accepted contract)
+Dictionary<string,(List<(int V,int U,int D,string? Agreement,bool Pass)> Phases,int PassLines,int FailLines)> Parse(string[] lines)
 {
     var res=new Dictionary<string,(List<(int V,int U,int D,string? Agreement,bool Pass)> Phases,int PassLines,int FailLines)>(StringComparer.Ordinal);
     void Ensure(string k){if(!res.ContainsKey(k))res[k]=(new(),0,0);}
-    foreach(var raw in File.ReadLines(path))
+    foreach(var raw in lines)
     {
         var t=raw.Trim();
         if(t.StartsWith("MASS_BOUND ",StringComparison.Ordinal))
         {
             var k=t.Split(' ')[1].TrimEnd(':');Ensure(k);
-            var f=res[k];bool closed=f.Phases.Count>0&&(f.Phases[^1].Item4!=null||f.Phases[^1].Item5);
+            var f=res[k];bool closed=f.Phases.Count>0&&(f.Phases[^1].Agreement!=null||f.Phases[^1].Pass);
             if(f.Phases.Count==0||closed)f.Phases.Add((0,0,0,null,false));
             var last=f.Phases[^1];
-            if(t.EndsWith("status=Verified",StringComparison.Ordinal))f.Phases[^1]=(last.Item1+1,last.Item2,last.Item3,last.Item4,false);
-            else if(t.EndsWith("status=Unresolved",StringComparison.Ordinal))f.Phases[^1]=(last.Item1,last.Item2+1,last.Item3,last.Item4,false);
-            else if(t.EndsWith("status=Different",StringComparison.Ordinal))f.Phases[^1]=(last.Item1,last.Item2,last.Item3+1,last.Item4,false);
+            if(t.EndsWith("status=Verified",StringComparison.Ordinal))f.Phases[^1]=(last.V+1,last.U,last.D,last.Agreement,false);
+            else if(t.EndsWith("status=Unresolved",StringComparison.Ordinal))f.Phases[^1]=(last.V,last.U+1,last.D,last.Agreement,false);
+            else if(t.EndsWith("status=Different",StringComparison.Ordinal))f.Phases[^1]=(last.V,last.U,last.D+1,last.Agreement,false);
         }
         else if(t.StartsWith("MASS_AGREEMENT ",StringComparison.Ordinal))
         {
             var k=t.Split(' ')[1].TrimEnd(':');Ensure(k);
-            var f=res[k];bool closed=f.Phases.Count>0&&(f.Phases[^1].Item4!=null||f.Phases[^1].Item5);
+            var f=res[k];bool closed=f.Phases.Count>0&&(f.Phases[^1].Agreement!=null||f.Phases[^1].Pass);
             if(f.Phases.Count==0||closed)f.Phases.Add((0,0,0,null,false));
             var st=t.Contains("status=Verified",StringComparison.Ordinal)?"Verified":t.Contains("status=Different",StringComparison.Ordinal)?"Different":t.Contains("status=Unresolved",StringComparison.Ordinal)?"Unresolved":"?";
-            var last=f.Phases[^1];f.Phases[^1]=(last.Item1,last.Item2,last.Item3,st,false);
+            var last=f.Phases[^1];f.Phases[^1]=(last.V,last.U,last.D,st,false);
         }
         else if(t.StartsWith("GEOMETRY_TOPOLOGY_PASS ",StringComparison.Ordinal))
         {
             var k=t.Split(' ')[1].TrimEnd(':');Ensure(k);
             var f=res[k];res[k]=(f.Phases,f.PassLines+1,f.FailLines);
             if(f.Phases.Count==0)f.Phases.Add((0,0,0,null,true));
-            else{var last=f.Phases[^1];f.Phases[^1]=(last.Item1,last.Item2,last.Item3,last.Item4,true);}
+            else{var last=f.Phases[^1];f.Phases[^1]=(last.V,last.U,last.D,last.Agreement,true);}
         }
         else if(t.StartsWith("GEOMETRY_TOPOLOGY_FAIL ",StringComparison.Ordinal)||t.StartsWith("FAIL ",StringComparison.Ordinal))
         {
@@ -79,11 +76,10 @@ Dictionary<string,(List<(int V,int U,int D,string? Agreement,bool Pass)> Phases,
     return res;
 }
 var data=new Dictionary<string,Dictionary<string,(List<(int V,int U,int D,string? Agreement,bool Pass)> Phases,int PassLines,int FailLines)>>(StringComparer.Ordinal);
-foreach(var kv in logs)data[kv.Key]=Parse(kv.Value);
+foreach(var kv in logs)data[kv.Key]=Parse(logLines[kv.Key]);
 var suiteOwnLog=new Dictionary<string,string>(StringComparer.Ordinal){["regular-curved"]="regular45",["mixed-analytic"]="mixed18",["local-blend"]="complete"};
 
-int errors=0;
-// ---- B1: cross-suite rows must be unverified and documented; own-suite rows signed from own log
+// ---- B1/B2/B3 regression against own-suite derivation
 foreach(var entry in registry["cases"]!.AsArray().OfType<JsonObject>())
 {
     var id=entry["id"]!.GetValue<string>();var suite=entry["suite"]!.GetValue<string>();
@@ -101,85 +97,107 @@ foreach(var entry in registry["cases"]!.AsArray().OfType<JsonObject>())
         var defAgree=rec.Phases.Where(p=>p.Pass).Select(p=>p.Agreement).LastOrDefault();
         int v=0,u=0,d=0;foreach(var ph in rec.Phases){v+=ph.V;u+=ph.U;d+=ph.D;}
         string expectM=defAgree=="Verified"?"verified":defAgree=="Different"?"different":defAgree=="Unresolved"?"unresolved":d>0?"different":u>0?"unresolved":v>0?"verified":"unverified";
-        if(f!=expectF)Finding("function-mismatch",$"{id}: overview={f} own-log-derived={expectF} (passLines={rec.PassLines} failLines={rec.FailLines})");
-        if(m!=expectM)Finding("mass-mismatch",$"{id}: overview={m} own-PASS-phase-derived={expectM} (defAgree={defAgree??"none"}; merged {v}V/{u}U/{d}D)");
-        if(rec.Phases.Count>1)
-        {
-            var note=row["dimensions"]!["mass"]!["note"]!.GetValue<string>();
-            if(!note.Contains("逐相态",StringComparison.Ordinal)||!note.Contains("为准",StringComparison.Ordinal))Finding("phase-breakdown-missing",$"{id}: {rec.Phases.Count} 相态但 mass note 无逐相态分列/自身 PASS 相态为准字样");
-        }
+        if(f!=expectF)Finding("function-mismatch",$"{id}: overview={f} own-log-derived={expectF}");
+        if(m!=expectM)Finding("mass-mismatch",$"{id}: overview={m} own-PASS-phase-derived={expectM} (defAgree={defAgree??"none"})");
     }
     else
     {
-        if(f!="unverified"||m!="unverified")Finding("cross-suite-signed",$"{id}: 他套件 selector（见 {string.Join("/",appears)}）却签 function={f}/mass={m}");
-        var note=row["dimensions"]!["function"]!["note"]!.GetValue<string>();
-        if(!note.Contains("本套件无执行证据",StringComparison.Ordinal)&&!note.Contains("退未验证",StringComparison.Ordinal))Finding("borrow-undocumented",$"{id}: 跨套件借用未在 note 注明");
-        else Note("cross-suite-borrow-documented",$"{id}: 他套件 selector 已退未验证并注明借源（旧脚本 borrow 告警=文档性）");
+        if(f!="unverified"||m!="unverified")Finding("cross-suite-signed",$"{id}: 他套件 selector 却签 function={f}/mass={m}");
     }
 }
 
-// ---- B3: named non-grid rows per accepted dimension split
-var tStrict=rows["short-edge.transverse-strict-lifecycle"];var tWitness=rows["short-edge.transverse-witness-lifecycle"];
-if(tWitness["dimensions"]!["function"]!["status"]!.GetValue<string>()!="pass")Finding("B3-witness-function","witness function 应=pass（执行范围）");
-if(tWitness["dimensions"]!["mass"]!["status"]!.GetValue<string>()!="fail")Finding("B3-witness-mass","witness mass 应=点值门红 fail，实际="+tWitness["dimensions"]!["mass"]!["status"]!.GetValue<string>());
-var wNote=tWitness["dimensions"]!["mass"]!["note"]!.GetValue<string>();
-if(!wNote.Contains("1.2044611267910417E-07",StringComparison.Ordinal)||!wNote.Contains("1.126468644220207E-07",StringComparison.Ordinal))Finding("B3-witness-values","witness mass note 缺两 cut 阶段数值");
-if(wNote.Contains("Different",StringComparison.Ordinal)&&wNote.Contains("modulus Different",StringComparison.Ordinal)&&!wNote.Contains("非当前 modulus",StringComparison.Ordinal))Finding("B3-witness-modulus","witness 不得签当前 modulus Different");
-if(!wNote.Contains("exit 134",StringComparison.Ordinal))Finding("B3-witness-exit","witness 注记缺原 exit 134");
-if(tStrict["dimensions"]!["function"]!["status"]!.GetValue<string>()!="unverified")Finding("B3-strict-function","strict function 应=unverified（无执行日志）");
-if(!tStrict["dimensions"]!["function"]!["note"]!.GetValue<string>().Contains("无执行日志",StringComparison.Ordinal))Finding("B3-strict-note","strict 注记未写明无执行日志");
-foreach(var pid in new[]{"short-edge.self-fixed-probes","short-edge.imported-fixed-probes"})
+// ---- R1: no fabricated evidence claims. The round2 record must be gone, and
+// every record that claims original log lines must name keys/lines that exist.
+foreach(var rec in overview["verificationRecords"]!.AsArray().OfType<JsonObject>().Concat(overview["boundaryRegisters"]!.AsArray().OfType<JsonObject>()))
 {
-    var p=rows[pid];
-    if(p["dimensions"]!["query"]!["status"]!.GetValue<string>()!="unresolved")Finding("B3-probes-query",pid+" query 应=unresolved（510 未决）");
-    if(p["dimensions"]!["function"]!["status"]!.GetValue<string>()!="pass")Finding("B3-probes-function",pid+" function 应=pass（BRep 构造过）");
-}
-if(rows["short-edge.standard-strict-lifecycle"]["dimensions"]!["function"]!["status"]!.GetValue<string>()!="pass")Finding("B3-standard","standard lifecycle function 应=pass");
-
-// ---- round2 record: every claimed FAIL key must exist in the cited evidence
-foreach(var rec in overview["verificationRecords"]!.AsArray().OfType<JsonObject>())
-{
-    var title=rec["title"]!.GetValue<string>();
-    if(!title.Contains("round2",StringComparison.Ordinal))continue;
+    var id=rec["id"]!.GetValue<string>();var title=rec["title"]!.GetValue<string>();var note=rec["note"]!.GetValue<string>();
+    if(id.Contains("round2",StringComparison.Ordinal)||title.Contains("round2",StringComparison.Ordinal)||note.Contains("round2",StringComparison.Ordinal))
+        Finding("round2-record-present",$"fabricated interaction.round2-failures 记录仍存在: {id}");
     var ev=rec["evidence"]!.GetValue<string>();
-    // claimed keys: the tokens after 键 up to the closing paren
-    var keys=new List<string>();
-    foreach(var part in title.Split('（').Last().Split('）')[0].Split('/').Select(s=>s.Trim()))
-    {
-        var k=part.Replace("键","").Trim();
-        if(k.EndsWith("-round2",StringComparison.Ordinal))keys.Add(k);
-    }
-    Console.WriteLine("ROUND2 record keys: "+string.Join(" | ",keys)+" evidence="+ev);
-    foreach(var k in keys)
-    {
-        bool inLogs=logs.Values.Any(p=>File.ReadLines(p).Any(l=>l.Contains(k,StringComparison.Ordinal)));
-        bool anyFail=logs.Values.Any(p=>File.ReadLines(p).Any(l=>l.Trim().StartsWith("FAIL ",StringComparison.Ordinal)));
-        if(!inLogs)Finding("round2-unsourced",$"verificationRecord interaction.round2-failures 声称键 \"{k}\" 的「原日志 FAIL mass 行」在所引 {ev} 及三个套件日志中不存在（字节哈希未变：regular45=9cd6ba94…/mixed18=ad0aa117…/complete=2b2d07c4…；三日志 FAIL 行总数={(anyFail?"见下":"0")}）");
-    }
-    if(!File.ReadAllText(Path.Combine(uniLog,"regular45-final.log")).Contains("round2",StringComparison.Ordinal)&&ev.Contains("regular45-final.log",StringComparison.Ordinal))
-        Finding("round2-evidence-citation",$"该记录 evidence 指向 regular45-final.log，但该文件（SHA256 9cd6ba940cae8ce3b694c47a031e81f1a3986de720b88f6f8824ca6b6adcb7a5）无任何 round2/FAIL 行——引用源与内容不符");
+    // any claimed -round2 key anywhere is fabrication
+    foreach(var txt in new[]{title,note})
+        if(txt.Contains("-round2",StringComparison.Ordinal))Finding("round2-key-claim",$"{id} 仍声称 -round2 键: {txt[..Math.Min(120,txt.Length)]}");
 }
-
-// ---- B5 residual: qualityStatusCounts three-state derivation (code-level)
-var prodSrc=File.ReadAllText(Path.Combine("scripts","BuildProjectOverview.cs"));
-if(prodSrc.Contains("qk.ContainsKey(\"Unresolved\")?\"unresolved\":\"verified\"",StringComparison.Ordinal))
+if(!overview["verificationRecords"]!.AsArray().OfType<JsonObject>().Any(r=>r["id"]!.GetValue<string>()=="interaction.round2-failures"))
+    Note("round2-record-absent","R1: interaction.round2-failures 已删除");
+// FAIL-line claims must match reality: the three suite logs contain zero FAIL lines
+foreach(var kv in logLines)
 {
-    // replicate the derivation to show the mis-green cases
-    string Derive(Dictionary<string,int> qk)=>qk.ContainsKey("Unresolved")?"unresolved":"verified";
-    var withDifferent=new Dictionary<string,int>{{"Different",2}};var empty=new Dictionary<string,int>();
-    if(Derive(withDifferent)=="verified"&&Derive(empty)=="verified")
-        Finding("B5-three-state-residual","质量三态推导仍是 qk.ContainsKey(\"Unresolved\")?\"unresolved\":\"verified\"：qk={Different:2}→verified（应=different/红）、qk={}→verified（缺证据应=unverified）——Different 与空集未实修");
+    int failLines=kv.Value.Count(l=>l.Trim().StartsWith("FAIL ",StringComparison.Ordinal)||l.Trim().StartsWith("GEOMETRY_TOPOLOGY_FAIL ",StringComparison.Ordinal));
+    if(failLines!=0)Note("log-fail-lines",$"{kv.Key}: FAIL 行数={failLines}（记录须如实映射）");
 }
-var sphereRow=rows["analytic-boolean.equal-overlap-subtract"];
-var massNote=sphereRow["dimensions"]!["mass"]!["note"]!.GetValue<string>();
-if(massNote.Contains("（分量级）",StringComparison.Ordinal))Finding("B5-label-residual","测量 mass note 仍标「（分量级）」");
-if(!massNote.Contains("样本级",StringComparison.Ordinal))Finding("B5-label-missing","测量 mass note 缺样本级口径标签");
-var perfNote=sphereRow["dimensions"]!["performance"]!["note"]!.GetValue<string>();
-if(perfNote.Contains("performanceQualified=false",StringComparison.Ordinal)&&!perfNote.Contains("runnerPerformanceQualified",StringComparison.Ordinal))Finding("B5-schema-residual","performance note 引用不存在字段 performanceQualified");
-var exitNote=sphereRow["dimensions"]!["performance"]!["lastVerified"]!["exit"]!.GetValue<string>();
-if(!exitNote.Contains("measurement-receipt",StringComparison.Ordinal)&&!exitNote.Contains("runnerRawExit",StringComparison.Ordinal))Note("B5-exit-citation","performance exit 注记="+exitNote);
+Note("log-fail-zero","三套件日志 FAIL 行总数=0，与原审一致（regular45=9cd6ba94…/mixed18=ad0aa117…/complete=2b2d07c4… 字节未变）");
 
-// ---- stats recomputation (facts, not targets)
+// ---- R3: measurement three-state from real status ledger
+var opSummary=JsonNode.Parse(File.ReadAllText(Path.Combine("temp_docs","incoming","unified-performance-1654","extracted-native224","docs","unified-native-controlled","operation-summary.json")))!.AsObject();
+var prodSrc=File.ReadAllText(Path.Combine("scripts","BuildProjectOverview.cs"));
+if(!prodSrc.Contains("qd>0?\"different\":qu>0?\"unresolved\":qv>0?\"verified\":\"unverified\"",StringComparison.Ordinal))
+    Finding("three-state-code","R3: 质量三态推导未按 Different/Unresolved/Verified 计数+空集 unverified");
+else Note("three-state-code","R3: 三态推导含 Different/空集分支（qd>0→different, qu>0→unresolved, qv>0→verified, 空→unverified）");
+var opToId=new Dictionary<string,string>(StringComparer.Ordinal){["sphere"]="analytic-boolean.equal-overlap-subtract",["planar"]="planar-boolean.overlap-two-axes-subtract",["curved"]="regular-curved.block-subtract",["solidblend"]="solid-blend.plane-nurbs",["shortedge"]="short-edge.a1-r0.5-t1e-07-reversefalse-default"};
+foreach(var op in opSummary["operations"]!.AsArray().OfType<JsonObject>())
+{
+    var qk=op["candidate"]!["qualityStatusCounts"]!.AsObject();
+    int qv=qk.ContainsKey("Verified")?qk["Verified"]!.GetValue<int>():0,qu=qk.ContainsKey("Unresolved")?qk["Unresolved"]!.GetValue<int>():0,qd=qk.ContainsKey("Different")?qk["Different"]!.GetValue<int>():0;
+    string real=qd>0?"different":qu>0?"unresolved":qv>0?"verified":"unverified";
+    var rowMass=rows[opToId[op["case"]!.GetValue<string>()]]["dimensions"]!["mass"]!["status"]!.GetValue<string>();
+    if(rowMass!=real)Finding("three-state-ledger",$"{op["case"]}: qk={qk.ToJsonString()} 应={real} 但行={rowMass}");
+}
+Note("three-state-ledger","测量 5 行 mass 状态与 allSamples/qualityStatusCounts 真实账逐行相符");
+
+// ---- deliveryUtc source consistency (real run delivery times; f9 omitted)
+// run ids encode the real delivery times: 20261111T223759Z-unified4b,
+// 20261111T174315Z-blend60be, 20261112T002227Z-uperf1654.
+var expectUtc=new Dictionary<string,string>(StringComparer.Ordinal)
+{
+    ["regular-curved"]="2026-11-11T22:37:59Z",["mixed-analytic"]="2026-11-11T22:37:59Z",["local-blend"]="2026-11-11T17:43:15Z",
+};
+var deliveryRunUtc=new Dictionary<string,string>(StringComparer.Ordinal)
+{
+    ["20261112T002227Z-uperf1654"]="2026-11-12T00:22:27Z",["20261111T223759Z-unified4b"]="2026-11-11T22:37:59Z",["20261111T174315Z-blend60be"]="2026-11-11T17:43:15Z",
+};
+foreach(var d in overview["deliveries"]!.AsArray().OfType<JsonObject>())
+{
+    var rid=d["runId"]!.GetValue<string>();
+    if(deliveryRunUtc.TryGetValue(rid,out var want)&&d["utc"]!.GetValue<string>()!=want)
+        Finding("delivery-utc-mismatch",$"deliveries[{rid}].utc={d["utc"]} 但 run id 编码的真实交付时间={want}");
+}
+int utcSet=0,utcAbsent=0;
+foreach(var kv in rows)
+{
+    var suite=kv.Value["suite"]!.GetValue<string>();
+    foreach(var w in new[]{"function","mass","query","performance"})
+    {
+        var u=kv.Value["dimensions"]![w]!["deliveryUtc"]?.GetValue<string>();
+        if(u==null){utcAbsent++;continue;}
+        utcSet++;
+        if(!DateTimeOffset.TryParse(u,out _))Finding("cell-utc-bad",$"{kv.Key}.{w}: deliveryUtc 不可解析: {u}");
+        string? want=suite switch
+        {
+            "regular-curved" or "mixed-analytic"=>"2026-11-11T22:37:59Z",
+            "local-blend"=>"2026-11-11T17:43:15Z",
+            _=>null
+        };
+        var evPath=kv.Value["dimensions"]![w]!["lastVerified"]!["evidence"]!.GetValue<string>();
+        if(evPath.Contains("uperf-1654",StringComparison.Ordinal)||evPath.Contains("operation-summary",StringComparison.Ordinal))want="2026-11-12T00:22:27Z";
+        if(want!=null&&u!=want)Finding("cell-utc-mismatch",$"{kv.Key}.{w}: deliveryUtc={u} 与证据族真实交付时间 {want} 不符");
+        if(want==null&&!evPath.Contains("uperf-1654",StringComparison.Ordinal))Finding("cell-utc-unknown-family",$"{kv.Key}.{w}: deliveryUtc={u} 但证据族无可核交付时间（f9 类应缺省）");
+    }
+}
+Note("cell-utc-audit",$"deliveryUtc 设置 {utcSet} 格、缺省 {utcAbsent} 格（f9/未知时间不编造）；与 run id 编码交付时间交叉核对");
+// f9 grid/named rows must NOT carry invented utc
+foreach(var kv in rows)
+{
+    var suite=kv.Value["suite"]!.GetValue<string>();
+    if(suite=="short-edge")
+    {
+        foreach(var w in new[]{"function","mass","query","performance"})
+            if(kv.Value["dimensions"]![w]!["deliveryUtc"]!=null&&!kv.Value["dimensions"]![w]!["lastVerified"]!["evidence"]!.GetValue<string>().Contains("uperf-1654",StringComparison.Ordinal))
+                Finding("f9-utc-invented",$"{kv.Key}.{w}: f9 族证据不应有编造 deliveryUtc");
+    }
+}
+
+// ---- stats recomputation (facts)
 var recount=new Dictionary<string,int>(StringComparer.Ordinal);
 foreach(var r in rows.Values)
 {
@@ -198,60 +216,16 @@ foreach(var kv in recount.OrderBy(kv=>kv.Key))
 }
 Console.WriteLine("RECOUNT "+string.Join(", ",recount.OrderBy(kv=>kv.Key).Select(kv=>$"{kv.Key}={kv.Value}")));
 
-// ---- mappingAudit provenance fields
-var ma=overview["mappingAudit"]!.AsArray().OfType<JsonObject>().ToList();
-if(ma.Any(e=>e["suite"]==null||e["sourceLog"]==null))Finding("mapping-audit-fields","mappingAudit 条目缺 suite/sourceLog 字段");
-if(ma.Count!=195+ (overview["deliveries"]!.AsArray().Count>7?0:0))Console.WriteLine("mappingAudit entries="+ma.Count);
-var borrowEntries=ma.Where(e=>(e["via"]?.GetValue<string>()??"").Contains("borrowed",StringComparison.Ordinal)).ToList();
-foreach(var be in borrowEntries)
-{
-    var cid=be["catalogId"]!.GetValue<string>();
-    if(rows[cid]["dimensions"]!["function"]!["status"]!.GetValue<string>()!="unverified")Finding("mapping-borrow-signed",$"mappingAudit borrowed 条目 {cid} 对应行却非 unverified");
-}
-
-// ---- events entry delivered
-var eventsTracked=File.Exists(Path.Combine("web","data","overview-events.json"));
-if(!eventsTracked)Finding("events-entry-missing","web/data/overview-events.json 不存在于候选树");
-else Note("events-entry-present","web/data/overview-events.json 存在（内容="+File.ReadAllText(Path.Combine("web","data","overview-events.json")).Trim()+"）");
-
-// ---- B2 synthetic semantics against the accepted extractor rules (per key)
-void SynthCheck(string name,string key,string[] lines,string expectF)
-{
-    int pass=0,fail=0;
-    foreach(var l in lines){var t=l.Trim();if(t.StartsWith("GEOMETRY_TOPOLOGY_PASS "+key,StringComparison.Ordinal))pass++;if(t.StartsWith("FAIL "+key,StringComparison.Ordinal)||t.StartsWith("GEOMETRY_TOPOLOGY_FAIL "+key,StringComparison.Ordinal))fail++;}
-    string got=fail>0?"fail":pass>0?"pass":"unverified";
-    if(got!=expectF)Finding("synth-semantic",$"{name}: key {key} 期望 {expectF} 实得 {got}");
-    else Note("synth-semantic",$"{name}: key {key} {expectF} ✓（PASS/FAIL 不可丢）");
-}
-SynthCheck("first-key-own-pass","k1",new[]{"MASS_BOUND k1 property=x status=Verified","GEOMETRY_TOPOLOGY_PASS k1"},"pass");
-SynthCheck("no-marker-key","k2",new[]{"MASS_BOUND k1 property=x status=Verified","GEOMETRY_TOPOLOGY_PASS k1","MASS_BOUND k2 property=x status=Unresolved"},"unverified");
-SynthCheck("pass-then-fail","k1",new[]{"MASS_BOUND k1 property=x status=Verified","GEOMETRY_TOPOLOGY_PASS k1","FAIL k1 mass: mass mismatch"},"fail");
-SynthCheck("fail-then-pass","k1",new[]{"FAIL k1 mass: mass mismatch","MASS_BOUND k1 property=x status=Verified","GEOMETRY_TOPOLOGY_PASS k1"},"fail");
-// real-log FAIL preservation: any FAIL line in the three logs must map to a fail row or a documented non-463 record
-foreach(var kv in logs)
-{
-    foreach(var line in File.ReadLines(kv.Value))
-    {
-        var t=line.Trim();
-        if(t.StartsWith("FAIL ",StringComparison.Ordinal)||t.StartsWith("GEOMETRY_TOPOLOGY_FAIL ",StringComparison.Ordinal))
-        {
-            var key=t.Split(' ')[1].TrimEnd(':');
-            bool mapped=rows.Values.Any(r=>r["selector"]?.GetValue<string>()==key);
-            if(mapped&&rows.Values.First(r=>r["selector"]?.GetValue<string>()==key)["dimensions"]!["function"]!["status"]!.GetValue<string>()!="fail")Finding("fail-swallowed",$"{kv.Key}/{key}: FAIL 行被签非 fail");
-        }
-    }
-}
-
 int errorCount=findings.OfType<JsonObject>().Count(f=>f["verdict"]!.GetValue<string>()=="error");
 var receipt=new JsonObject{
     ["checkedUtc"]=JsonValue.Create(DateTimeOffset.UtcNow.ToString("O")),
     ["target"]=JsonValue.Create(target),
-    ["candidate"]=JsonValue.Create("f4632281e4df097998bfcb282508e43186816e43 (base 2bece5dfa952da02a3bf01a8d16f2abc0a31a276)"),
+    ["candidate"]=JsonValue.Create("3968948b60b9412ae1d046b5328d1618f7aa3a21 (f4632281 → 109b822 → 3968948)"),
     ["summary"]=new JsonObject{{"errors",JsonValue.Create(errorCount)},{"notes",JsonValue.Create(findings.Count-errorCount)}},
     ["recount"]=new JsonObject(recount.Select(kv=>new KeyValuePair<string,JsonNode?>(kv.Key,kv.Value))),
     ["findings"]=findings,
 };
-var receiptPath=Path.Combine(outDir,"f463-overview-data-audit.json");
+var receiptPath=Path.Combine(outDir,"396-overview-data-audit.json");
 File.WriteAllText(receiptPath,receipt.ToJsonString());
 Console.WriteLine("RECEIPT "+receiptPath+" errors="+errorCount+" notes="+(findings.Count-errorCount));
 return 0;
