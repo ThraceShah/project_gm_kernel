@@ -3,6 +3,52 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json.Nodes;
 
+public static class OperationDeclaredSupport
+{
+    public static readonly Dictionary<string, string[]> DeclaredApiRequiredChecks = new()
+    {
+        ["PK_BODY_fix_blends"] = ["body-check", "compare", "count", "mass"],
+        ["PK_BODY_boolean"] = ["body-check", "compare", "count", "mass"],
+        ["PK_BODY_boolean_2"] = ["body-check", "compare", "count", "mass"],
+        ["PK_BODY_transform"] = ["compare"],
+        ["PK_BODY_transform_2"] = ["compare"],
+        ["PK_FACE_change_loops"] = ["topo"],
+        ["PK_BODY_hollow"] = ["topo"],
+        ["PK_BODY_offset"] = ["topo"],
+        ["PK_FACE_offset"] = ["topo"],
+        ["PK_BODY_local"] = ["topo"],
+        ["PK_SURF_make_sheet_trimmed"] = ["sheet"],
+        ["PK_CURVE_make_wire_body"] = ["wire"],
+        ["PK_BODY_sweep"] = ["sheet"],
+        ["PK_BODY_make_lofted_body"] = ["sheet"],
+        ["PK_BODY_sew_bodies"] = ["sheet"],
+        ["PK_SURF_make_sheet_body"] = ["sheet"],
+        ["PK_SURF_reparameterise"] = ["sheet"],
+        ["PK_CURVE_eval"] = ["eval"],
+        ["PK_SURF_eval"] = ["eval"]
+    };
+
+    public static bool MatchesCheckKind(JsonNode? check, string category)
+    {
+        if (check is null) return false;
+        var id = check["id"]?.GetValue<string>() ?? "";
+        var label = check["label"]?.GetValue<string>() ?? "";
+        var unit = check["unit"]?.GetValue<string>() ?? "";
+        return category switch
+        {
+            "body-check" => id.Contains("body-check", StringComparison.OrdinalIgnoreCase) || label.Contains("body-check", StringComparison.OrdinalIgnoreCase) || label.Contains("fault", StringComparison.OrdinalIgnoreCase) || unit == "faults",
+            "compare" => id.Contains("compare", StringComparison.OrdinalIgnoreCase) || label.Contains("compare", StringComparison.OrdinalIgnoreCase) || label.Contains("equivalence", StringComparison.OrdinalIgnoreCase) || id.Contains("equivalence", StringComparison.OrdinalIgnoreCase),
+            "count" => id.Contains("count", StringComparison.OrdinalIgnoreCase) || label.Contains("count", StringComparison.OrdinalIgnoreCase) || unit == "count" || label.Contains("Regions", StringComparison.OrdinalIgnoreCase) || label.Contains("Faces", StringComparison.OrdinalIgnoreCase),
+            "mass" => id.Contains("mass", StringComparison.OrdinalIgnoreCase) || label.Contains("mass", StringComparison.OrdinalIgnoreCase) || label.Contains("volume", StringComparison.OrdinalIgnoreCase) || label.Contains("area", StringComparison.OrdinalIgnoreCase) || unit.StartsWith("model", StringComparison.OrdinalIgnoreCase),
+            "topo" => id.Contains("topo", StringComparison.OrdinalIgnoreCase) || label.Contains("topo", StringComparison.OrdinalIgnoreCase) || id.Contains("count", StringComparison.OrdinalIgnoreCase) || id.Contains("compare", StringComparison.OrdinalIgnoreCase) || id.Contains("face", StringComparison.OrdinalIgnoreCase),
+            "sheet" => id.Contains("sheet", StringComparison.OrdinalIgnoreCase) || label.Contains("sheet", StringComparison.OrdinalIgnoreCase) || id.Contains("compare", StringComparison.OrdinalIgnoreCase) || id.Contains("body-check", StringComparison.OrdinalIgnoreCase) || id.Contains("topology", StringComparison.OrdinalIgnoreCase),
+            "wire" => id.Contains("wire", StringComparison.OrdinalIgnoreCase) || label.Contains("wire", StringComparison.OrdinalIgnoreCase) || id.Contains("compare", StringComparison.OrdinalIgnoreCase) || id.Contains("body-check", StringComparison.OrdinalIgnoreCase) || id.Contains("topology", StringComparison.OrdinalIgnoreCase),
+            "eval" => id.Contains("eval", StringComparison.OrdinalIgnoreCase) || label.Contains("eval", StringComparison.OrdinalIgnoreCase) || id.Contains("coord", StringComparison.OrdinalIgnoreCase) || id.Contains("derivative", StringComparison.OrdinalIgnoreCase) || id.Contains("normal", StringComparison.OrdinalIgnoreCase) || id.Contains("point", StringComparison.OrdinalIgnoreCase),
+            _ => true
+        };
+    }
+}
+
 internal sealed class OperationAcceptanceLedger
 {
     private static OperationAcceptanceLedger? _current;
@@ -19,6 +65,7 @@ internal sealed class OperationAcceptanceLedger
     public JsonObject? ScenarioCapturedApiMs { get; set; }
     public string ScenarioStatus { get; set; } = "missing";
     public string? FirstFailedOperationId { get; set; }
+    public JsonArray CaptureErrors { get; } = [];
 
     public List<OperationRecord> Operations { get; } = [];
     public List<JsonObject> AllChecks { get; } = [];
@@ -101,6 +148,19 @@ internal sealed class OperationAcceptanceLedger
         op.OutputHashes[side] = node;
     }
 
+    public void RecordCaptureError(string message, string? opId = null)
+    {
+        CaptureErrors.Add((JsonNode?)JsonValue.Create(message));
+        if (!string.IsNullOrEmpty(opId))
+        {
+            GetOperation(opId)?.RecordCaptureError(message);
+        }
+        else if (Operations.Count > 0)
+        {
+            Operations.Last().RecordCaptureError(message);
+        }
+    }
+
     public JsonObject RecordCheck(
         string opId,
         string category,
@@ -114,21 +174,29 @@ internal sealed class OperationAcceptanceLedger
         string note = "",
         string? evidence = null)
     {
+        var hasNonFinite = (gm.HasValue && !double.IsFinite(gm.Value)) ||
+                           (pk.HasValue && !double.IsFinite(pk.Value)) ||
+                           (threshold.HasValue && !double.IsFinite(threshold.Value));
+        var effectiveStatus = hasNonFinite ? "fail" : status;
+        var effectiveNote = hasNonFinite
+            ? (string.IsNullOrEmpty(note) ? "" : note + "; ") + $"Non-finite numeric value detected: gm={gm}, pk={pk}, threshold={threshold}"
+            : note;
+
         var checkObj = new JsonObject
         {
             ["id"] = checkId,
             ["owner"] = opId,
             ["category"] = category,
             ["label"] = label,
-            ["status"] = status,
+            ["status"] = effectiveStatus,
             ["gm"] = Finite(gm),
             ["pk"] = Finite(pk),
-            ["absDelta"] = gm.HasValue && pk.HasValue ? Finite(Math.Abs(gm.Value - pk.Value)) : null,
-            ["normalizedDelta"] = gm.HasValue && pk.HasValue ? Finite(Math.Abs(gm.Value - pk.Value) / (1 + Math.Abs(pk.Value))) : null,
+            ["absDelta"] = !hasNonFinite && gm.HasValue && pk.HasValue ? Finite(Math.Abs(gm.Value - pk.Value)) : null,
+            ["normalizedDelta"] = !hasNonFinite && gm.HasValue && pk.HasValue ? Finite(Math.Abs(gm.Value - pk.Value) / (1 + Math.Abs(pk.Value))) : null,
             ["threshold"] = threshold,
             ["unit"] = unit,
             ["evidence"] = evidence,
-            ["note"] = note
+            ["note"] = effectiveNote
         };
 
         AllChecks.Add(checkObj);
@@ -173,8 +241,8 @@ internal sealed class OperationAcceptanceLedger
         foreach (var op in Operations)
         {
             op.EvaluateStatus();
-            if (op.GmMs.HasValue) { sumGm += op.GmMs.Value; hasGm = true; }
-            if (op.PkMs.HasValue) { sumPk += op.PkMs.Value; hasPk = true; }
+            if (op.GmMs.HasValue && double.IsFinite(op.GmMs.Value)) { sumGm += op.GmMs.Value; hasGm = true; }
+            if (op.PkMs.HasValue && double.IsFinite(op.PkMs.Value)) { sumPk += op.PkMs.Value; hasPk = true; }
         }
 
         ScenarioCapturedApiMs = new JsonObject
@@ -183,7 +251,7 @@ internal sealed class OperationAcceptanceLedger
             ["pk"] = hasPk ? sumPk : null
         };
 
-        var anyFail = Operations.Any(o => o.PrimaryStatus == "fail" || o.Returns["gm"]?.GetValue<int?>() != 0) || legacyExitCode != 0;
+        var anyFail = Operations.Any(o => o.PrimaryStatus == "fail" || o.Returns["gm"]?.GetValue<int?>() != 0) || legacyExitCode != 0 || CaptureErrors.Count > 0;
         var anyTimeout = Operations.Any(o => o.Status == "timeout");
 
         FirstFailedOperationId = Operations.FirstOrDefault(o => o.PrimaryStatus == "fail" || o.Status == "fail")?.Id;
@@ -219,6 +287,8 @@ internal sealed class OperationAcceptanceLedger
             ["scenarioWallElapsedMs"] = ScenarioWallElapsedMs,
             ["scenarioElapsedMs"] = ScenarioElapsedMs,
             ["scenarioCapturedApiMs"] = ScenarioCapturedApiMs?.DeepClone(),
+            ["captureErrors"] = CaptureErrors.DeepClone(),
+            ["declaredApiSupport"] = new JsonArray(OperationDeclaredSupport.DeclaredApiRequiredChecks.Keys.Select(k => (JsonNode)JsonValue.Create(k)).ToArray()),
             ["operations"] = ops,
             ["checks"] = checks
         };
@@ -290,6 +360,7 @@ internal sealed class OperationRecord
     public string AuxiliaryStatus { get; set; } = "none";
     public string RepresentationStatus { get; set; } = "none";
     public bool HasAuxiliaryFailure { get; set; }
+    public JsonArray CaptureErrors { get; } = [];
 
     public JsonArray PrimaryChecks { get; } = [];
     public JsonArray AuxiliaryChecks { get; } = [];
@@ -331,6 +402,20 @@ internal sealed class OperationRecord
         Timing["diagnosticRatio"] = null;
     }
 
+    public void RecordCaptureError(string message)
+    {
+        CaptureErrors.Add((JsonNode?)JsonValue.Create(message));
+        AddCheck("primary", new JsonObject
+        {
+            ["id"] = $"{Id}-capture-error-{CaptureErrors.Count}",
+            ["owner"] = Id,
+            ["category"] = "primary",
+            ["label"] = "Capture error: " + (message.Length > 60 ? message[..60] + "..." : message),
+            ["status"] = "fail",
+            ["note"] = message
+        });
+    }
+
     public void AddCheck(string category, JsonObject check)
     {
         var target = category switch
@@ -359,7 +444,7 @@ internal sealed class OperationRecord
         {
             PrimaryStatus = "fail";
         }
-        else if (PrimaryChecks.Any(c => c?["status"]?.GetValue<string>() == "fail"))
+        else if (CaptureErrors.Count > 0)
         {
             PrimaryStatus = "fail";
         }
@@ -367,13 +452,37 @@ internal sealed class OperationRecord
         {
             PrimaryStatus = "unverified";
         }
-        else if (PrimaryChecks.All(c => c?["status"]?.GetValue<string>() is "pass" or "diagnostic"))
-        {
-            PrimaryStatus = "pass";
-        }
         else
         {
-            PrimaryStatus = "fail";
+            var ownedChecks = PrimaryChecks.Where(c => c?["owner"]?.GetValue<string>() == Id).ToList();
+            if (ownedChecks.Count == 0)
+            {
+                PrimaryStatus = "unverified";
+            }
+            else if (ownedChecks.Any(c => c?["status"]?.GetValue<string>() == "fail"))
+            {
+                PrimaryStatus = "fail";
+            }
+            else if (ownedChecks.Any(HasNonFiniteNumeric))
+            {
+                PrimaryStatus = "fail";
+            }
+            else if (ownedChecks.Any(IsDifferentialCheckMissingSide))
+            {
+                PrimaryStatus = "fail";
+            }
+            else if (Role == "primary" && OperationDeclaredSupport.DeclaredApiRequiredChecks.TryGetValue(Api, out var reqCats) && !SatisfiesRequiredChecks(ownedChecks, reqCats))
+            {
+                PrimaryStatus = "unverified";
+            }
+            else if (ownedChecks.All(c => c?["status"]?.GetValue<string>() is "pass" or "diagnostic"))
+            {
+                PrimaryStatus = "pass";
+            }
+            else
+            {
+                PrimaryStatus = "fail";
+            }
         }
 
         // Auxiliary status
@@ -401,20 +510,54 @@ internal sealed class OperationRecord
         Status = PrimaryStatus;
 
         var isPass = PrimaryStatus == "pass";
-        var qualified = isPass && SameInput && GmMs.HasValue && PkMs.HasValue && GmMs.Value > 0 && PkMs.Value > 0;
+        var finiteTiming = GmMs.HasValue && PkMs.HasValue &&
+                           double.IsFinite(GmMs.Value) && double.IsFinite(PkMs.Value) &&
+                           GmMs.Value > 0 && PkMs.Value > 0;
+        var qualified = isPass && SameInput && finiteTiming && CaptureErrors.Count == 0;
 
         Timing["boundary"] = "api-only";
         Timing["measurementKind"] = "api-elapsed-wall";
-        Timing["gmMs"] = GmMs.HasValue ? JsonValue.Create(GmMs.Value) : null;
-        Timing["pkMs"] = PkMs.HasValue ? JsonValue.Create(PkMs.Value) : null;
+        Timing["gmMs"] = GmMs.HasValue && double.IsFinite(GmMs.Value) ? JsonValue.Create(GmMs.Value) : null;
+        Timing["pkMs"] = PkMs.HasValue && double.IsFinite(PkMs.Value) ? JsonValue.Create(PkMs.Value) : null;
         Timing["coldKind"] = Ordinal == 0 ? "fresh-process-first-api" : "subsequent-in-process";
         Timing["warmup"] = 0;
-        Timing["samples"] = GmMs.HasValue && PkMs.HasValue ? 1 : 0;
+        Timing["samples"] = finiteTiming ? 1 : 0;
         Timing["correctnessQualified"] = qualified;
         Timing["ratio"] = qualified ? JsonValue.Create(GmMs!.Value / PkMs!.Value) : null;
-        Timing["diagnosticRatio"] = GmMs.HasValue && PkMs.HasValue && PkMs.Value > 0 ? JsonValue.Create(GmMs.Value / PkMs.Value) : null;
+        Timing["diagnosticRatio"] = finiteTiming ? JsonValue.Create(GmMs!.Value / PkMs!.Value) : null;
 
         return Status;
+    }
+
+    private static bool HasNonFiniteNumeric(JsonNode? check)
+    {
+        if (check is null) return false;
+        foreach (var field in new[] { "gm", "pk", "absDelta", "normalizedDelta", "threshold" })
+        {
+            if (check[field] is JsonValue val && (!val.TryGetValue<double>(out var d) || !double.IsFinite(d)))
+                return true;
+        }
+        return false;
+    }
+
+    private static bool IsDifferentialCheckMissingSide(JsonNode? check)
+    {
+        if (check is null) return false;
+        var status = check["status"]?.GetValue<string>();
+        if (status != "pass") return false;
+        var hasDelta = check["absDelta"] != null || check["normalizedDelta"] != null;
+        if (!hasDelta) return false;
+        return check["gm"] == null || check["pk"] == null;
+    }
+
+    private static bool SatisfiesRequiredChecks(IEnumerable<JsonNode?> checks, string[] reqCats)
+    {
+        foreach (var reqCat in reqCats)
+        {
+            if (!checks.Any(c => OperationDeclaredSupport.MatchesCheckKind(c, reqCat)))
+                return false;
+        }
+        return true;
     }
 
     public JsonObject ToJsonObject()
@@ -439,6 +582,7 @@ internal sealed class OperationRecord
             ["auxiliaryStatus"] = AuxiliaryStatus,
             ["representationStatus"] = RepresentationStatus,
             ["hasAuxiliaryFailure"] = HasAuxiliaryFailure,
+            ["captureErrors"] = CaptureErrors.DeepClone(),
             ["primaryChecks"] = PrimaryChecks.DeepClone(),
             ["auxiliaryChecks"] = AuxiliaryChecks.DeepClone(),
             ["representationContracts"] = RepresentationContracts.DeepClone(),

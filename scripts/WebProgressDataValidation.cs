@@ -89,9 +89,24 @@ internal static class WebProgressDataValidation
                     Fields(check,"id label status gm pk absDelta normalizedDelta threshold unit evidence note",caseId+" check");
                     var checkStatus=check!["status"]!.GetValue<string>();if(!Statuses.Contains(checkStatus))Error(caseId+": invalid check status");
                     if(status=="pass"&&checkStatus is not ("pass" or "diagnostic"))Error(caseId+": passing case has nonpassing required check");
+                    foreach(var field in new[]{"gm","pk","absDelta","normalizedDelta","threshold"})
+                    {
+                        if(check[field] is JsonValue valNode&&(!valNode.TryGetValue<double>(out var dVal)||!double.IsFinite(dVal)))
+                            Error(caseId+" check "+check["id"]?.GetValue<string>()+": non-finite numeric value in "+field);
+                    }
+                    if(checkStatus=="pass"&&check["absDelta"]!=null)
+                    {
+                        if(check["gm"] is null||check["pk"] is null)
+                            Error(caseId+" check "+check["id"]?.GetValue<string>()+": differential check marked pass with missing side");
+                    }
                     if(check["evidence"]!=null)Resolve(runRoot,check["evidence"],caseId+" check evidence");
                 }
                 if(status=="pass"&&checks.Count==0)Error(caseId+": pass without acceptance evidence");
+                if(c["captureErrors"] is JsonArray caseCapErrors&&caseCapErrors.Count>0)
+                {
+                    if(status=="pass")Error(caseId+": case has captureErrors but status is pass");
+                    if(c["performance"]?["correctnessQualified"]?.GetValue<bool>()==true)Error(caseId+": case has captureErrors but performance is correctnessQualified");
+                }
                 foreach(var evidence in c["evidence"]?.AsArray()??[]){Fields(evidence,"label path",caseId+" evidence");Resolve(runRoot,evidence?["path"],caseId+" evidence");}
                 if(c["operations"] is JsonArray operations)
                 {
@@ -105,25 +120,81 @@ internal static class WebProgressDataValidation
                         if(opStatus==null||!OperationStatuses.Contains(opStatus))Error(caseId+" "+opId+": invalid operation status "+opStatus);
                         var opRole=op?["role"]?.GetValue<string>();
                         if(opRole==null||!OperationRoles.Contains(opRole))Error(caseId+" "+opId+": invalid operation role "+opRole);
-                        foreach(var cat in new[]{"primaryChecks","auxiliaryChecks","representationContracts"})
+                        var opApi=op?["api"]?.GetValue<string>()??"unknown";
+
+                        if(op?["primaryChecks"] is not JsonArray primaryCheckArr){Error(caseId+" "+opId+": missing primaryChecks");}
+                        else
+                        {
+                            foreach(var ch in primaryCheckArr)
+                            {
+                                Fields(ch,"id label status owner",caseId+" "+opId+" primary check");
+                                var chOwner=ch?["owner"]?.GetValue<string>();
+                                if(string.IsNullOrEmpty(chOwner)||chOwner!=opId)Error(caseId+" "+opId+": primary check owner mismatch/missing "+chOwner);
+                                var chStatus=ch?["status"]?.GetValue<string>();
+                                if(chStatus==null||!Statuses.Contains(chStatus))Error(caseId+" "+opId+": invalid check status "+chStatus);
+                                foreach(var field in new[]{"gm","pk","absDelta","normalizedDelta","threshold"})
+                                {
+                                    if(ch?[field] is JsonValue valNode&&(!valNode.TryGetValue<double>(out var dVal)||!double.IsFinite(dVal)))
+                                        Error(caseId+" "+opId+" "+ch?["id"]?.GetValue<string>()+": non-finite numeric value in "+field);
+                                }
+                                if(chStatus=="pass"&&ch?["absDelta"]!=null)
+                                {
+                                    if(ch["gm"] is null||ch["pk"] is null)
+                                        Error(caseId+" "+opId+" "+ch?["id"]?.GetValue<string>()+": differential check marked pass with missing side");
+                                }
+                            }
+
+                            if(opRole=="primary"&&opStatus=="pass")
+                            {
+                                if(primaryCheckArr.Count==0)
+                                {
+                                    Error(caseId+" "+opId+": passing operation has no primary checks");
+                                }
+                                else if(OperationDeclaredSupport.DeclaredApiRequiredChecks.TryGetValue(opApi,out var reqCats))
+                                {
+                                    foreach(var reqCat in reqCats)
+                                    {
+                                        if(!primaryCheckArr.Any(ch=>OperationDeclaredSupport.MatchesCheckKind(ch,reqCat)))
+                                            Error(caseId+" "+opId+": operation "+opApi+" missing required primary check category "+reqCat);
+                                    }
+                                }
+                            }
+                        }
+
+                        foreach(var cat in new[]{"auxiliaryChecks","representationContracts"})
                         {
                             if(op?[cat] is not JsonArray checkArr){Error(caseId+" "+opId+": missing "+cat);continue;}
                             foreach(var ch in checkArr)
                             {
                                 Fields(ch,"id label status",caseId+" "+opId+" check");
-                                var chOwner=ch?["owner"]?.GetValue<string>();
-                                if(chOwner!=null&&chOwner!=opId)Error(caseId+" "+opId+": check owner mismatch "+chOwner);
                                 var chStatus=ch?["status"]?.GetValue<string>();
                                 if(chStatus==null||!Statuses.Contains(chStatus))Error(caseId+" "+opId+": invalid check status "+chStatus);
+                                foreach(var field in new[]{"gm","pk","absDelta","normalizedDelta","threshold"})
+                                {
+                                    if(ch?[field] is JsonValue valNode&&(!valNode.TryGetValue<double>(out var dVal)||!double.IsFinite(dVal)))
+                                        Error(caseId+" "+opId+" "+ch?["id"]?.GetValue<string>()+": non-finite numeric value in "+field);
+                                }
                             }
                         }
+
+                        if(op?["captureErrors"] is JsonArray opCapErrors&&opCapErrors.Count>0)
+                        {
+                            if(opStatus=="pass")Error(caseId+" "+opId+": operation has captureErrors but status is pass");
+                            if(op?["timing"]?["correctnessQualified"]?.GetValue<bool>()==true)Error(caseId+" "+opId+": operation has captureErrors but timing is correctnessQualified");
+                        }
+
                         var timing=op?["timing"];
                         Fields(timing,"boundary gmMs pkMs coldKind warmup samples correctnessQualified ratio",caseId+" "+opId+" timing");
+                        foreach(var f in new[]{"gmMs","pkMs","ratio"})
+                        {
+                            if(timing?[f] is JsonValue tVal&&(!tVal.TryGetValue<double>(out var tdVal)||!double.IsFinite(tdVal)))
+                                Error(caseId+" "+opId+" timing: non-finite value in "+f);
+                        }
                         if(timing?["ratio"]!=null)
                         {
                             var gm=timing["gmMs"]?.GetValue<double>();var pk=timing["pkMs"]?.GetValue<double>();var ratio=timing["ratio"]!.GetValue<double>();
                             var qualified=timing["correctnessQualified"]?.GetValue<bool>()==true;
-                            if(opStatus!="pass"||!qualified||gm is null||pk is not >0||!double.IsFinite(ratio)||Math.Abs(ratio-gm.Value/pk.Value)>1e-6*Math.Max(1,ratio))Error(caseId+" "+opId+": invalid/unqualified operation ratio");
+                            if(opStatus!="pass"||!qualified||gm is null||gm is not >0||pk is null||pk is not >0||!double.IsFinite(ratio)||Math.Abs(ratio-gm.Value/pk.Value)>1e-6*Math.Max(1,ratio))Error(caseId+" "+opId+": invalid/unqualified operation ratio");
                         }
                         else if(timing?["correctnessQualified"]?.GetValue<bool>()==true)
                         {

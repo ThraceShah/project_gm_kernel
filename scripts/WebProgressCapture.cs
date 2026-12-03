@@ -232,7 +232,11 @@ internal static unsafe class WebProgressCapture
         if(ordinal.HasValue&&OperationsByOrdinal.TryGetValue(ordinal.Value,out var op))owner=op.Id;
         else if(int.TryParse(id.Split('-')[0],out var parsedOrdinal)&&OperationsByOrdinal.TryGetValue(parsedOrdinal,out var op2))owner=op2.Id;
 
-        var checkObj=new JsonObject{["id"]=id,["owner"]=owner,["category"]=category,["label"]=label,["status"]=status,["gm"]=Finite(gm),["pk"]=Finite(pk),["absDelta"]=gm.HasValue&&pk.HasValue?Finite(Math.Abs(gm.Value-pk.Value)):null,["normalizedDelta"]=gm.HasValue&&pk.HasValue?Finite(Math.Abs(gm.Value-pk.Value)/(1+Math.Abs(pk.Value))):null,["threshold"]=threshold,["unit"]=unit,["evidence"]=evidence,["note"]=note};
+        var hasNonFinite=(gm.HasValue&&!double.IsFinite(gm.Value))||(pk.HasValue&&!double.IsFinite(pk.Value))||(threshold.HasValue&&!double.IsFinite(threshold.Value));
+        var effectiveStatus=hasNonFinite?"fail":status;
+        var effectiveNote=hasNonFinite?(string.IsNullOrEmpty(note)?"":note+"; ")+"Non-finite numeric value detected":note;
+
+        var checkObj=new JsonObject{["id"]=id,["owner"]=owner,["category"]=category,["label"]=label,["status"]=effectiveStatus,["gm"]=Finite(gm),["pk"]=Finite(pk),["absDelta"]=!hasNonFinite&&gm.HasValue&&pk.HasValue?Finite(Math.Abs(gm.Value-pk.Value)):null,["normalizedDelta"]=!hasNonFinite&&gm.HasValue&&pk.HasValue?Finite(Math.Abs(gm.Value-pk.Value)/(1+Math.Abs(pk.Value))):null,["threshold"]=threshold,["unit"]=unit,["evidence"]=evidence,["note"]=effectiveNote};
         Checks.Add((JsonNode)checkObj);
         if(owner!=null){var targetOp=OperationsByOrdinal.Values.FirstOrDefault(o=>o.Id==owner);targetOp?.AddCheck(category,checkObj);}
     }
@@ -248,9 +252,18 @@ internal static unsafe class WebProgressCapture
         Write("capture.json",new JsonObject{["operationSchemaVersion"]="operation-layered-v1",["operations"]=ops,["steps"]=Steps.DeepClone(),["checks"]=Checks.DeepClone(),["timings"]=Timings.DeepClone(),["captureErrors"]=Errors.DeepClone(),["pkVersion"]=$"{version.major_revision}.{version.minor_revision}.{version.build_number}",["sessionPrecision"]=precision});
     }
     private static void Observe(Action action)
-    {try{action();}catch(Exception e){Errors.Add((JsonNode?)JsonValue.Create(e.ToString()));Console.Error.WriteLine("WEB_EXPORT_ERROR "+e);Directory.CreateDirectory(Output!);File.WriteAllText(Path.Combine(Output!,"capture-errors.json"),Sanitize(Errors.ToJsonString()));
-        AddCheck("capture-error-"+Errors.Count,"Snapshot or comparison could not complete","fail",null,null,null,"",e.GetType().Name+": "+e.Message);
-        try{Flush();}catch(Exception io){File.WriteAllText(Path.Combine(Output!,"export-errors.json"),io.ToString());}}}
+    {
+        try{action();}
+        catch(Exception e)
+        {
+            Errors.Add((JsonNode?)JsonValue.Create(e.ToString()));Console.Error.WriteLine("WEB_EXPORT_ERROR "+e);Directory.CreateDirectory(Output!);File.WriteAllText(Path.Combine(Output!,"capture-errors.json"),Sanitize(Errors.ToJsonString()));
+            var activeOrdinal=Ordinals.Values.Count>0?Math.Max(0,Ordinals.Values.Max()-1):0;
+            if(OperationsByOrdinal.TryGetValue(activeOrdinal,out var activeOp))activeOp.RecordCaptureError(e.ToString());
+            OperationAcceptanceLedger.Current.RecordCaptureError(e.ToString(),activeOp?.Id);
+            AddCheck($"{activeOrdinal}-capture-error-{Errors.Count}","Snapshot or comparison could not complete","fail",null,null,null,"",e.GetType().Name+": "+e.Message,ordinal:activeOrdinal,category:"primary");
+            try{Flush();}catch(Exception io){File.WriteAllText(Path.Combine(Output!,"export-errors.json"),io.ToString());}
+        }
+    }
     private static void Write(string path,JsonNode node)
     {var file=Path.Combine(Output!,path);Directory.CreateDirectory(Path.GetDirectoryName(file)!);File.WriteAllText(file+".tmp",Sanitize(node.ToJsonString()));File.Move(file+".tmp",file,true);}
     private static string Sanitize(string value)

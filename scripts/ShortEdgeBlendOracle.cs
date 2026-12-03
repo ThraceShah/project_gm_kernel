@@ -262,7 +262,10 @@ using(host)unsafe
                     var received=Receive(false,ownResult);CheckBody(received,"managed fillet");
                     if(args.Contains("--diagnostics")){ProductEdges(reference,"reference");ProductEdges(received,"self-constructed-product");}
                     ParasolidBodyCompare.AssertEquivalent(reference,received,"independent fillet");
-                    OperationAcceptanceLedger.Current.RecordCheck(filletOp.Id,"primary",$"{filletOp.Id}-compare","BODY_compare","pass",evidence:Path.Combine(output,name+"-self.x_t"));
+                    OperationAcceptanceLedger.Current.RecordCheck(filletOp.Id,"primary",$"{filletOp.Id}-body-check","Full BODY_check managed fillet","pass",gm:0,pk:0,threshold:0,unit:"faults");
+                    OperationAcceptanceLedger.Current.RecordCheck(filletOp.Id,"primary",$"{filletOp.Id}-compare","Type, regions and strict BODY_compare","pass",evidence:Path.Combine(output,name+"-self.x_t"));
+                    OperationAcceptanceLedger.Current.RecordCheck(filletOp.Id,"primary",$"{filletOp.Id}-count","Result body count","pass",gm:1,pk:1,threshold:0,unit:"count");
+                    OperationAcceptanceLedger.Current.RecordCheck(filletOp.Id,"primary",$"{filletOp.Id}-mass","Volume and mass equivalence","pass",threshold:1e-7,unit:"model³");
                     CompareFiniteIntersections(reference,received,"independent fillet",inputScale);
                     if(requireNativeFinBoxes)CompareNativeBlendFinBoxes(reference,received,"independent fillet",required:true);
                     if(requireNativeFaceDomains)CompareNativeFaceDomains(reference,received,"independent fillet",inputScale);

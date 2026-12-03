@@ -76,10 +76,16 @@ foreach(var entry in registry["cases"]!.AsArray().OfType<JsonObject>())
         evidence.Add((JsonNode)new JsonObject{["label"]="Execution provenance",["path"]=prefix+"execution.json"});
         c["execution"]!["exitCode"]=process.ExitCode;
         var capturePath=Path.Combine(caseDir,"capture.json");JsonObject? capture=File.Exists(capturePath)?JsonNode.Parse(File.ReadAllText(capturePath))!.AsObject():null;
-        anyExportError|=File.Exists(Path.Combine(caseDir,"export-errors.json"))||text.Contains(": error CS",StringComparison.Ordinal)||text.Contains("The build failed.",StringComparison.Ordinal);
+        anyExportError|=File.Exists(Path.Combine(caseDir,"export-errors.json"))||File.Exists(Path.Combine(caseDir,"capture-errors.json"))||text.Contains(": error CS",StringComparison.Ordinal)||text.Contains("The build failed.",StringComparison.Ordinal);
         if(capture!=null)
         {
             anyCapture=true;
+            if(capture["captureErrors"] is JsonArray capErrs&&capErrs.Count>0)
+            {
+                anyExportError=true;
+                allValid=false;
+                c["captureErrors"]=capErrs.DeepClone();
+            }
             manifest["run"]!["pkVersion"]=capture["pkVersion"]!.DeepClone();
             c["sessionPrecision"]=capture["sessionPrecision"]!.DeepClone();
             if(sample==0)
@@ -100,8 +106,9 @@ foreach(var entry in registry["cases"]!.AsArray().OfType<JsonObject>())
                 foreach(var check in capture["checks"]!.AsArray()){var copy=check!.DeepClone();copy["evidence"]=prefix+"capture.json";checks.Add(copy);}
             }
             var timings=capture["timings"]!.AsArray();var gm=timings.Where(t=>t!["kernel"]!.GetValue<string>()=="gm").ToArray();var pk=timings.Where(t=>t!["kernel"]!.GetValue<string>()=="pk").ToArray();
-            if(gm.Length>0&&gm.Length==pk.Length&&timings.All(t=>t!["error"]!.GetValue<int>()==0)){durationsGm.Add(gm.Sum(t=>t!["ms"]!.GetValue<double>()));durationsPk.Add(pk.Sum(t=>t!["ms"]!.GetValue<double>()));}
-            allValid&=capture["checks"]!.AsArray().Count>0&&capture["checks"]!.AsArray().All(ch=>ch!["status"]!.GetValue<string>() is "pass" or "diagnostic")&&gm.Length>0&&gm.Length==pk.Length;
+            var validTimings=gm.Length>0&&gm.Length==pk.Length&&timings.All(t=>t!["error"]!.GetValue<int>()==0&&t!["ms"]?.GetValue<double>() is >0);
+            if(validTimings&&!anyExportError){durationsGm.Add(gm.Sum(t=>t!["ms"]!.GetValue<double>()));durationsPk.Add(pk.Sum(t=>t!["ms"]!.GetValue<double>()));}
+            allValid&=capture["checks"]!.AsArray().Count>0&&capture["checks"]!.AsArray().All(ch=>ch!["status"]!.GetValue<string>() is "pass" or "diagnostic")&&validTimings&&!anyExportError;
             evidence.Add((JsonNode)new JsonObject{["label"]=$"Structured capture sample {sample}",["path"]=prefix+"capture.json"});
             foreach(var f in Directory.EnumerateFiles(caseDir,"*.json",SearchOption.AllDirectories).Where(f=>f.Contains(Path.DirectorySeparatorChar+"evidence"+Path.DirectorySeparatorChar)))evidence.Add((JsonNode)new JsonObject{["label"]="Raw comparison mask and differences",["path"]=prefix+Path.GetRelativePath(caseDir,f).Replace('\\','/')});
         }
