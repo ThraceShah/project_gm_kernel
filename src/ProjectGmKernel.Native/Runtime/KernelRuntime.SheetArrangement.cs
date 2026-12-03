@@ -10,6 +10,8 @@ namespace ProjectGmKernel.Native.Runtime;
 
 internal static unsafe partial class KernelRuntime
 {
+    internal static Action<KernelVector3,int,int,int,int,double>? DiagAddPoint; // TEMP diagnostic
+
     private const BufferCount SheetFaceLimit=512,SheetEdgeLimit=4096,SheetPointLimit=4096,SheetLoopLimit=2048,SheetCoedgeLimit=16384;
     private const VertexSlot RetiredBoundaryVertex=-2;
     private struct SheetSourceEdge
@@ -186,6 +188,8 @@ internal static unsafe partial class KernelRuntime
         {
             reusedByPosition=false;
             index=-1;BoundaryEventId proven=-1;
+            if(DiagAddPoint!=null&&Math.Abs(point.X+1.4999996678)<1e-9&&Math.Abs(point.Y+2.4999999942)<1e-9&&Math.Abs(point.Z-4.5000761466)<1e-9)
+                DiagAddPoint(point,original,NP,anchors.Length,anchors.Length>0?anchors[0].Carrier:0,anchors.Length>0?anchors[0].Parameter:double.NaN);
             // The witness identifies a root on one finite input use of one
             // equation. Neither a disjoint box nor an unexpectedly far XYZ
             // can turn a rediscovery of that witness into a second event.

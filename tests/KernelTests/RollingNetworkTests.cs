@@ -46,6 +46,47 @@ public unsafe class RollingNetworkTests:IDisposable
         }
     }
 
+    [Theory] // TEMP diagnostic, not for commit
+    [InlineData(false,true)] [InlineData(true,true)]
+    public void DiagShortEndVertex(bool disable,bool reverse)
+    {
+        KernelRuntime.DiagDisableSpineFrameRule=disable;
+        try
+        {
+            var body=Seed();Span<EdgeTag> selected=stackalloc EdgeTag[2];Selection(body,selected);if(reverse)selected.Reverse();Mark(selected);
+            var lines=new List<string>();KernelRuntime.DiagAddPoint=(p,o,np,na,carrier,t)=>{var c=carrier>0?KernelRuntime.GetCurveSlotByTag(carrier):-1;lines.Add($"ADDPOINT p=({p.X:R},{p.Y:R},{p.Z:R}) original={o} np={np} anchors={na} carrier={carrier} class={(c>=0?KernelRuntime.Curves[c].Class.ToString():"-")} t={t:R}\n   "+string.Join(" < ",new System.Diagnostics.StackTrace().GetFrames().Skip(2).Take(5).Select(f=>f.GetMethod()?.Name)));};
+            KernelRuntime.TraceRollingNetwork=t=>lines.Add($"NET {t.Stage} src={t.Source} surf={t.Surface} other={t.Other} curve={t.Curve} vertex={t.Vertex} [{t.First:R},{t.Last:R}]");
+            var fix=new PK_BODY_fix_blends_o_s{o_t_version=31,tolerance=1e-7};int count,fault,edgeFault,topolFault;int* products;
+            Assert.Equal(0,KernelRuntime.BodyFixBlends(body,&fix,&count,&products,null,null,&fault,&edgeFault,&topolFault));KernelRuntime.MemoryFree(products);
+            KernelRuntime.TraceRollingNetwork=null;KernelRuntime.DiagAddPoint=null;
+            var target=new KernelVector3{X=-1.499999667811986,Y=-2.499999994201635,Z=4.50007614662344};
+            var record=KernelRuntime.Bodies[KernelRuntime.ResolveTagRecord(body).Slot];var e=record.FirstEdgeBody;
+            var sb=new StringBuilder();sb.AppendLine($"DIAG disable={disable} reverse={reverse}");
+            foreach(var l in lines)sb.AppendLine(l);
+            for(var i=0;i<record.EdgeCountBody;i++,e=KernelRuntime.Edges[e].NextInBody)
+            {
+                var edge=KernelRuntime.Edges[e];
+                foreach(var v in new[]{edge.StartVertex,edge.EndVertex})
+                {
+                    if(v<0)continue;var p=KernelRuntime.Points[KernelRuntime.GetPointSlotByTag(KernelRuntime.Vertices[v].PointTag)].Position;
+                    var d=Math.Sqrt((p.X-target.X)*(p.X-target.X)+(p.Y-target.Y)*(p.Y-target.Y)+(p.Z-target.Z)*(p.Z-target.Z));
+                    if(d>1e-6)continue;
+                    var c=KernelRuntime.Curves[KernelRuntime.GetCurveSlotByTag(edge.CurveTag)];
+                    sb.AppendLine($"EDGE {e} vertex={v} {(v==edge.StartVertex?"start":"end")} p=({p.X:R},{p.Y:R},{p.Z:R}) bits=({BitConverter.DoubleToInt64Bits(p.X):X},{BitConverter.DoubleToInt64Bits(p.Y):X},{BitConverter.DoubleToInt64Bits(p.Z):X}) dPK={d:E3} curve={edge.CurveTag} class={c.Class} sense={c.Sense} t=[{edge.ParameterStart:R},{edge.ParameterEnd:R}] tmin/max=[{c.TMin:R},{c.TMax:R}]");
+                    PK_VECTOR_s* jet=stackalloc PK_VECTOR_s[1];
+                    foreach(var t in new[]{edge.ParameterStart,edge.ParameterEnd})
+                    {
+                        if(KernelRuntime.CurveEval(edge.CurveTag,t,0,jet)!=0)continue;
+                        var q=jet[0];var dd=Math.Sqrt((q.coord[0]-p.X)*(q.coord[0]-p.X)+(q.coord[1]-p.Y)*(q.coord[1]-p.Y)+(q.coord[2]-p.Z)*(q.coord[2]-p.Z));
+                        sb.AppendLine($"   eval t={t:R} -> ({q.coord[0]:R},{q.coord[1]:R},{q.coord[2]:R}) |eval-vertex|={dd:E3}");
+                    }
+                }
+            }
+            File.AppendAllText(Path.Combine(Path.GetTempPath(),"opus-diag-shortend.txt"),sb.ToString());
+        }
+        finally{KernelRuntime.DiagDisableSpineFrameRule=false;}
+    }
+
     [Theory]
     [InlineData(false)] [InlineData(true)]
     public void HeterogeneousBandsPublishThroughArrangementAndRetainPositiveShortIntervals(bool reverse)
