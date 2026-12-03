@@ -480,4 +480,27 @@ public unsafe class RollingNetworkTests:IDisposable
         }
         Assert.Equal(2,count);
     }
+
+    [Fact]
+    public void InspectShortEdges()
+    {
+        var target=Seed();Span<EdgeTag> selected=stackalloc EdgeTag[2];Selection(target,selected);Mark(selected);
+        var fix=new PK_BODY_fix_blends_o_s{o_t_version=31,tolerance=1e-7};int count,fault,edgeFault,topolFault;
+        Assert.Equal(0,KernelRuntime.BodyFixBlends(target,&fix,&count,null,null,null,&fault,&edgeFault,&topolFault));
+
+        var definition=new PK_PLANE_sf_s();definition.basis_set.location.coord[0]=-1.5;
+        definition.basis_set.axis.coord[0]=1;definition.basis_set.ref_direction.coord[1]=1;
+        int plane;Assert.Equal(0,KernelRuntime.PlaneCreate(&definition,&plane));
+
+        var slot=KernelRuntime.ResolveTagRecord(target).Slot;var current=KernelRuntime.Bodies[slot].FirstEdgeBody;
+        for(var e=0;e<KernelRuntime.Bodies[slot].EdgeCountBody;e++,current=KernelRuntime.Edges[current].NextInBody)
+        {
+            var r=KernelRuntime.Edges[current];
+            if(KernelRuntime.Curves[KernelRuntime.GetCurveSlotByTag(r.CurveTag)].Class!=CurveClass.ICurve)continue;
+            var p0=KernelRuntime.Points[KernelRuntime.GetPointSlotByTag(KernelRuntime.Vertices[r.StartVertex].PointTag)].Position;
+            var p1=KernelRuntime.Points[KernelRuntime.GetPointSlotByTag(KernelRuntime.Vertices[r.EndVertex].PointTag)].Position;
+            var res=KernelRuntime.TestNativePlaneEdge(current,plane,out var roots,out var vertex,out var station,out var transverse);
+            Console.WriteLine($"EDGE tag={r.Header.Tag} slot={current} p0=({p0.X},{p0.Y},{p0.Z}) p1=({p1.X},{p1.Y},{p1.Z}) -> res={res} roots={roots} vtx={vertex} trans={transverse}");
+        }
+    }
 }
